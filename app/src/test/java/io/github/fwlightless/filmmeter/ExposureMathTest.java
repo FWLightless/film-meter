@@ -138,7 +138,7 @@ public class ExposureMathTest {
         java.util.Arrays.fill(z, 0.1);
         z[0] = 1.0;  // lamp, more than 2.5 stops above the median
         z[24] = 0.001; // deep shadow
-        assertEquals(0.1, ExposureMath.matrixSignal(z), 1e-9);
+        assertEquals(0.1, ExposureMath.matrixSignal(z), 0.01);
         double avg = ExposureMath.averageSignal(z);
         assertTrue(avg > 0.08 && avg < 0.11); // a linear mean would read 0.136
     }
@@ -192,15 +192,37 @@ public class ExposureMathTest {
         double[] z = new double[25];
         for (int i = 0; i < 25; i++) z[i] = i % 5 == 1 ? 1.6 : 0.05;
         double stops = ExposureMath.log2(ExposureMath.matrixSignal(z) / 0.05);
-        assertTrue("matrix sits " + stops + " stops above the room", stops > 0.8 && stops < 1.6);
+        assertTrue("matrix sits " + stops + " stops above the room", stops > 0.8 && stops < 2.3);
+    }
+
+    /** Zones in EV100, row-major, as the app's zone diagnostics showed them. */
+    private static double matrixEv(double... ev) {
+        double[] z = new double[ev.length];
+        for (int i = 0; i < ev.length; i++) z[i] = Math.pow(2, ev[i]);
+        return ExposureMath.log2(ExposureMath.matrixSignal(z));
     }
 
     @Test
-    public void matrixTrimsTwoEachSide() {
+    public void matrixMatchesSonyInHighContrastScenes() {
+        // Bathroom lights: Sony ZV-E10 II multi-segment 1/500 f/2.8 ISO 200 = EV100 10.9.
+        double lamp = matrixEv(7.4, 7.5, 8.1, 8.2, 9.0, 7.3, 8.1, 9.0, 13.5, 10.8, 7.6, 13.3, 10.8, 14.3, 11.8,
+                9.3, 11.5, 10.5, 11.1, 10.8, 9.5, 8.3, 6.9, 6.4, 6.7);
+        assertEquals(10.94, lamp, 0.35);
+        // Dining room seen from a dark living room: 1/10 = EV100 5.3.
+        double dining = matrixEv(1.5, 0.7, 2.2, 3.8, 3.5, 1.3, 0.8, 4.3, 7.5, 7.1, 1.4, 0.8, 3.8, 7.4, 6.4,
+                1.7, 2.0, 4.4, 7.1, 7.3, 0.8, 1.9, 3.0, 6.6, 6.0);
+        assertEquals(5.29, dining, 0.35);
+        // Front door with bright glass panels: 1/100 = EV100 8.6.
+        double door = matrixEv(4.3, 8.6, 8.2, 9.7, 8.0, 4.4, 9.1, 8.3, 10.3, 8.8, 4.4, 8.4, 8.0, 8.8, 8.0,
+                4.4, 8.3, 7.8, 8.6, 7.7, 4.4, 4.9, 4.5, 4.7, 4.5);
+        assertEquals(8.61, door, 0.5);
+    }
+
+    @Test
+    public void matrixOfAnEvenFrameIsThatValue() {
         double[] z = new double[25];
-        for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers
-        // Drop 0.100, 0.101 and 0.123, 0.124: the mean of the rest sits at the middle value 0.112.
-        assertEquals(0.112, ExposureMath.matrixSignal(z), 2e-4);
+        java.util.Arrays.fill(z, 0.1);
+        assertEquals(0.1, ExposureMath.matrixSignal(z), 1e-9);
     }
 
     @Test

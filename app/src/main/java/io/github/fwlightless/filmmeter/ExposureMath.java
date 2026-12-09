@@ -285,37 +285,48 @@ public final class ExposureMath {
      * darkest are also dropped; the remaining zones are averaged.
      */
     public static double matrixSignal(double[] zones5x5) {
-        double[] valid = new double[zones5x5.length];
+        int side = (int) Math.round(Math.sqrt(zones5x5.length));
+        double[] value = new double[zones5x5.length];
+        double[] weight = new double[zones5x5.length];
         int n = 0;
-        for (double z : zones5x5) if (!Double.isNaN(z)) valid[n++] = Math.max(z, 1e-6);
+        double logSum = 0;
+        for (int i = 0; i < zones5x5.length; i++) {
+            double z = zones5x5[i];
+            if (Double.isNaN(z)) continue;
+            value[n] = Math.max(z, 1e-6);
+            // Centre weighting, fitted to a Sony ZV-E10 II in multi-segment metering: in a door with bright
+            // glass panels Sony read brighter than even a plain mean of the whole frame, which only weighting
+            // the middle of the frame can give. Weight 1 at the centre, 0.71 one zone out, 0.25 at the edge
+            // midpoints and 0.06 in the corners.
+            double dx = side > 1 ? ((i % side) - (side - 1) / 2.0) / ((side - 1) / 2.0) : 0;
+            double dy = side > 1 ? ((i / side) - (side - 1) / 2.0) / ((side - 1) / 2.0) : 0;
+            weight[n] = Math.exp(-(dx * dx + dy * dy) / (2 * MATRIX_SIGMA * MATRIX_SIGMA));
+            logSum += log2(value[n]);
+            n++;
+        }
         if (n == 0) return Double.NaN;
-        valid = java.util.Arrays.copyOf(valid, n);
         // Outliers are judged against the log mean, not the median: in a frame that is half window, half room
         // the median jumps between the two halves and the reading jumped by the whole difference.
-        double logSum = 0;
-        for (int i = 0; i < n; i++) logSum += log2(valid[i]);
         double centre = logSum / n;
-        java.util.Arrays.sort(valid);
-        int trim = n > 8 ? 2 : 0;
-        // Zones far from the log mean fade out smoothly rather than being cut at a hard limit (a zone crossing a
-        // hard limit as the phone moved made the reading jump). Bright zones keep full weight up to 3 stops
-        // above the mean and fade out by 5: a window is part of the picture and Sony's multi-segment metering
-        // holds exposure down for it, while a bare lamp or the sun is ignored. Dark zones fade from 2 to 4
-        // stops under. The kept zones are averaged with a power of MATRIX_POWER (0.5 would be a square-root
-        // mean, 1 a plain mean): between a mean in stops, which let a dark door frame pull the reading down,
-        // and a plain mean, which let a window run away with it.
+        // No zones are dropped by rank: with unequal weights, which zone is dropped switches as the phone moves
+        // and the reading jumped. Zones far from the log mean instead fade out smoothly (a zone crossing a hard
+        // limit made the reading jump the same way): bright zones count fully to 3 stops above the
+        // mean and fade out by 5, dark zones fade from 2 to 4 under. The kept zones are averaged with a power
+        // of MATRIX_POWER, between a mean in stops (0) and a plain mean (1).
         double sum = 0;
         double wsum = 0;
-        for (int i = trim; i < n - trim; i++) {
-            double w = outlierWeight(log2(valid[i]) - centre);
-            sum += w * Math.pow(valid[i], MATRIX_POWER);
+        for (int i = 0; i < n; i++) {
+            double w = weight[i] * outlierWeight(log2(value[i]) - centre);
+            sum += w * Math.pow(value[i], MATRIX_POWER);
             wsum += w;
         }
-        if (wsum < 1e-9) return Math.pow(2, centre);
+        if (wsum < 1e-12) return Math.pow(2, centre);
         return Math.pow(sum / wsum, 1 / MATRIX_POWER);
     }
 
-    static final double MATRIX_POWER = 0.7;
+    static final double MATRIX_POWER = 0.75;
+    /** Width of the matrix centre weighting, in half-frames (the edge zones sit at 1). */
+    static final double MATRIX_SIGMA = 0.6;
 
     /** Weight of a zone [stops] from the log mean: 1 from -2 to +3, falling smoothly (cosine) to 0 at -4 / +5. */
     static double outlierWeight(double stops) {
