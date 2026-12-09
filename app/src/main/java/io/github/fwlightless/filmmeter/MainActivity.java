@@ -111,7 +111,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     // Views
     private LinearLayout root;
-    private LinearLayout scaleRows;
+    private ScaleView scaleView;
+    private CoverFrame previewBox;
+    private HistogramView histView;
     private TextureView textureView;
     private SpotOverlay overlay;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus;
@@ -119,7 +121,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private FocalPill focalPill;
     private NumberPicker evWheel, isoWheel, compWheel, filterWheel;
     private IconView isoLock, compLock, filterLock;
-    private boolean[] scaleFlags = {false, false};
 
     // Camera
     private MeterEngine engine;
@@ -342,9 +343,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         });
 
         // ---- Scale: fixed to the screen height
-        scaleRows = new LinearLayout(this);
-        scaleRows.setOrientation(LinearLayout.VERTICAL);
-        scaleRows.setPadding(0, dp(18), 0, dp(18));
+        scaleView = new ScaleView(this);
 
         // ---- Panel
         LinearLayout panel = new LinearLayout(this);
@@ -379,8 +378,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         vp.setMargins(0, dp(10), 0, dp(10));
         panel.addView(viewer, vp);
 
-        AspectFrame preview = new AspectFrame(this);
-        preview.setBackgroundColor(Color.BLACK);
+        previewBox = new CoverFrame(this);
+        previewBox.setBackgroundColor(Color.BLACK);
+        FrameLayout preview = new FrameLayout(this);
         textureView = new TextureView(this);
         textureView.setSurfaceTextureListener(this);
         preview.addView(textureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -389,8 +389,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         overlay.setListener(this::onSpotTapped);
         preview.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        preview.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> applyZoomAndRegions());
-        viewer.addView(preview);
+        previewBox.addView(preview);
+        previewBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> applyZoomAndRegions());
+        viewer.addView(previewBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout tools = new LinearLayout(this);
         tools.setOrientation(LinearLayout.HORIZONTAL);
@@ -429,21 +430,29 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         viewer.addView(tools);
 
         LinearLayout measure = new LinearLayout(this);
-        measure.setOrientation(LinearLayout.VERTICAL);
-        measure.setGravity(Gravity.CENTER);
-        measure.setPadding(dp(12), 0, dp(12), dp(8));
+        measure.setOrientation(LinearLayout.HORIZONTAL);
+        measure.setGravity(Gravity.CENTER_VERTICAL);
+        measure.setPadding(dp(10), dp(2), dp(10), dp(8));
         measure.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 0, 0, 0)), null,
                 new ColorDrawable(Color.WHITE)));
         measure.setOnClickListener(v -> measure());
+        histView = new HistogramView(this);
+        measure.addView(histView, new LinearLayout.LayoutParams(dp(64), dp(30)));
+        LinearLayout measureTexts = new LinearLayout(this);
+        measureTexts.setOrientation(LinearLayout.VERTICAL);
+        measureTexts.setGravity(Gravity.CENTER);
         measureTitle = text("测光", T_TITLE, INK);
         measureTitle.setGravity(Gravity.CENTER);
         measureStatus = text("", T_SMALL, MUTED_INK);
         measureStatus.setGravity(Gravity.CENTER);
-        measureStatus.setMaxLines(3);
-        measureStatus.setPadding(0, dp(4), 0, 0);
-        measure.addView(measureTitle);
-        measure.addView(measureStatus);
-        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        measureStatus.setMaxLines(2);
+        measureStatus.setPadding(0, dp(3), 0, 0);
+        measureTexts.addView(measureTitle);
+        measureTexts.addView(measureStatus);
+        measure.addView(measureTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        View balance = new View(this);
+        measure.addView(balance, new LinearLayout.LayoutParams(dp(64), dp(30)));
+        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
 
         // ---- Wheels
         FrameLayout wheels = new FrameLayout(this);
@@ -548,15 +557,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     /** Puts the scale on the left (right-handed use) or the right (left-handed use). */
     private void arrangeSides() {
         root.removeAllViews();
-        int scaleWidth = Math.round(getResources().getDisplayMetrics().widthPixels * 0.30f);
+        int scaleWidth = Math.round(getResources().getDisplayMetrics().widthPixels * 0.27f);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(scaleWidth, ViewGroup.LayoutParams.MATCH_PARENT);
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        scaleRows.setBackground(splitBackground(leftHand));
         if (leftHand) {
             root.addView(panelView, pp);
-            root.addView(scaleRows, sp);
+            root.addView(scaleView, sp);
         } else {
-            root.addView(scaleRows, sp);
+            root.addView(scaleView, sp);
             root.addView(panelView, pp);
         }
     }
@@ -571,58 +579,39 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return names;
     }
 
-    /** Light shutter column next to the dark aperture column; mirrored for left-handed use. */
-    private android.graphics.drawable.Drawable splitBackground(boolean mirrored) {
-        return new android.graphics.drawable.Drawable() {
-            private final android.graphics.Paint light = new android.graphics.Paint();
+    /** Focal lengths the pill steps through: 1 mm steps for short lenses, coarser for long ones. */
+    private static final double[] FOCAL_STEPS = focalSteps();
 
-            {
-                light.setColor(LIGHT);
-            }
-
-            @Override
-            public void draw(android.graphics.Canvas c) {
-                android.graphics.Rect b = getBounds();
-                c.drawColor(DARK);
-                float split = b.width() * SCALE_SPLIT;
-                if (mirrored) c.drawRect(b.right - split, b.top, b.right, b.bottom, light);
-                else c.drawRect(b.left, b.top, b.left + split, b.bottom, light);
-            }
-
-            @Override
-            public void setAlpha(int alpha) {
-            }
-
-            @Override
-            public void setColorFilter(android.graphics.ColorFilter f) {
-            }
-
-            @Override
-            public int getOpacity() {
-                return android.graphics.PixelFormat.OPAQUE;
-            }
-        };
+    private static double[] focalSteps() {
+        List<Double> v = new ArrayList<>();
+        for (int f = 8; f <= 50; f++) v.add((double) f);
+        for (int f = 52; f <= 100; f += 2) v.add((double) f);
+        for (int f = 105; f <= 200; f += 5) v.add((double) f);
+        for (int f = 210; f <= 400; f += 10) v.add((double) f);
+        for (int f = 420; f <= 1200; f += 20) v.add((double) f);
+        double[] out = new double[v.size()];
+        for (int i = 0; i < out.length; i++) out[i] = v.get(i);
+        return out;
     }
 
-    /** A frame whose height is 4/3 of its width (the phone sensor in portrait). */
-    private static final class AspectFrame extends FrameLayout {
-        AspectFrame(Context c) {
-            super(c);
+    private static int nearestFocalStep(double mm) {
+        int best = 0;
+        for (int i = 0; i < FOCAL_STEPS.length; i++) {
+            if (Math.abs(FOCAL_STEPS[i] - mm) < Math.abs(FOCAL_STEPS[best] - mm)) best = i;
         }
-
-        @Override
-        protected void onMeasure(int widthSpec, int heightSpec) {
-            int w = MeasureSpec.getSize(widthSpec);
-            super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(w * 4 / 3, MeasureSpec.EXACTLY));
-        }
+        return best;
     }
 
-    /** A white pill that changes the focal length smoothly as it is dragged sideways. */
+    /**
+     * A white pill that steps the focal length as it is dragged sideways. Each step clicks (haptic tick) and the
+     * viewfinder jumps to the new crop, like the detents of a zoom ring.
+     */
     private final class FocalPill extends View {
         private final android.graphics.Paint pill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Paint dot = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Paint knob = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint label = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float accumulated;
         private float lastX;
 
         FocalPill(Context c) {
@@ -630,6 +619,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             pill.setColor(Color.WHITE);
             dot.setColor(Color.rgb(110, 110, 110));
             knob.setColor(TAN_SOFT);
+            label.setColor(INK);
+            label.setTextAlign(android.graphics.Paint.Align.CENTER);
+            label.setTextSize(dp(10));
         }
 
         @Override
@@ -637,19 +629,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             float w = getWidth();
             float h = getHeight();
             canvas.drawRoundRect(new RectF(0, 0, w, h), h / 2, h / 2, pill);
-            float spacing = dp(11);
-            // Dots scroll with the focal length (log scale), like a lens barrel.
-            float offset = (float) (ExposureMath.log2(focalMm) * dp(60)) % spacing;
-            canvas.save();
-            canvas.clipRect(h / 3, 0, w - h / 3, h);
-            for (float x = -spacing; x < w + spacing; x += spacing) {
-                canvas.drawCircle(x - offset, h / 2, dp(1.5f), dot);
-            }
-            canvas.restore();
-            canvas.drawCircle(w / 2, h / 2, h * 0.36f, knob);
-            dot.setColor(INK);
-            canvas.drawCircle(w / 2, h / 2, dp(2), dot);
-            dot.setColor(Color.rgb(110, 110, 110));
+            float r = h * 0.40f;
+            canvas.drawCircle(w / 2 - r - dp(7), h / 2, dp(1.6f), dot);
+            canvas.drawCircle(w / 2 + r + dp(7), h / 2, dp(1.6f), dot);
+            canvas.drawCircle(w / 2, h / 2, r, knob);
+            String s = String.valueOf(Math.round(focalMm));
+            canvas.drawText(s, w / 2, h / 2 + label.getTextSize() * 0.36f, label);
         }
 
         @Override
@@ -657,15 +642,26 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN:
                     lastX = e.getX();
+                    accumulated = 0;
                     getParent().requestDisallowInterceptTouchEvent(true);
                     return true;
-                case MotionEvent.ACTION_MOVE:
-                    float dx = e.getX() - lastX;
+                case MotionEvent.ACTION_MOVE: {
+                    accumulated += e.getX() - lastX;
                     lastX = e.getX();
-                    focalMm = Math.max(4, Math.min(2000, focalMm * Math.pow(2, -dx / dp(90))));
-                    applyZoomAndRegions();
-                    invalidate();
+                    float detent = dp(14);
+                    int steps = (int) (accumulated / detent);
+                    if (steps != 0) {
+                        accumulated -= steps * detent;
+                        int index = clampInt(nearestFocalStep(focalMm) + steps, 0, FOCAL_STEPS.length - 1);
+                        if (FOCAL_STEPS[index] != focalMm) {
+                            focalMm = FOCAL_STEPS[index];
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                            applyZoomAndRegions();
+                            invalidate();
+                        }
+                    }
                     return true;
+                }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     save();
@@ -895,11 +891,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return ExposureMath.frameFraction(w, h, focalMm, phoneEq);
     }
 
-    /** How much the preview is magnified so the frame nearly fills it. */
+    /** How much the preview is magnified so the frame nearly fills the visible part of the viewfinder. */
     private double zoom() {
         double[] f = frameFraction();
+        float[] vis = previewBox != null ? previewBox.visibleFraction() : new float[]{1f, 1f};
         double fill = currentFormat().isNone() ? 1.0 : 0.94;
-        return Math.max(1, Math.min(12, fill / Math.max(f[0], f[1])));
+        return Math.max(1, Math.min(12, fill * Math.min(vis[0] / f[0], vis[1] / f[1])));
     }
 
     private boolean frameWiderThanPhone() {
@@ -1115,128 +1112,28 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void refreshReading() {
-        if (scaleRows == null) return;
+        if (scaleView == null) return;
         buildScale(scaleEv);
         refreshStatus();
         refreshPointOverlay();
-        overlay.setHistogram(histogram && lastReading != null ? lastReading.histogram : null);
+        overlay.setHistogram(null);
+        histView.setVisibility(histogram ? View.VISIBLE : View.INVISIBLE);
+        histView.setBins(histogram && lastReading != null ? lastReading.histogram : null);
     }
 
-    /** Fills the shutter / aperture scale for [ev]. */
+    /** Updates the slide rule for [ev] (EV100). */
     private void buildScale(double ev) {
-        scaleRows.removeAllViews();
         CameraProfile p = activeProfile();
-        Film film = currentFilm();
-        int iso = currentIso();
-        double comp = totalCompStops();
         double widest = pinhole ? 90 : p != null ? p.maxAperture : 1.4;
         double narrowest = pinhole ? 512 : p != null ? p.minAperture : 22;
         ExposureMath.Scale apertures = ExposureMath.apertureScale(apertureStep).between(widest, narrowest);
         ExposureMath.Scale shutters = ExposureMath.shutterScale(shutterStep)
                 .between(p != null && !pinhole ? p.fastest : 1.0 / 8000, p != null && !pinhole ? p.slowest : 60);
         boolean bulb = pinhole || p == null || p.bulb;
-        boolean anyCorrected = false;
-        boolean anyUnsupported = false;
-        for (int i = 0; i < apertures.size(); i++) {
-            String shutterText = "";
-            String tag = "";
-            boolean boxed = false;
-            if (!Double.isNaN(ev)) {
-                double metered = ExposureMath.shutterFor(ev, iso, apertures.values[i], comp);
-                Film.Correction c = film != null ? film.correct(metered) : new Film.Correction(metered, false, false);
-                double actual = c.seconds;
-                double fastest = shutters.values[0];
-                double slowest = shutters.values[shutters.size() - 1];
-                boolean usable = true;
-                if (actual < fastest / Math.pow(2, 1.0 / 6)) {
-                    usable = false;
-                } else if (!pinhole && actual <= slowest * Math.pow(2, 1.0 / 6)) {
-                    int k = shutters.nearest(actual);
-                    shutterText = shortShutter(shutters.names[k]);
-                    tag = ExposureMath.stopTag(ExposureMath.log2(shutters.values[k] / actual));
-                } else if (bulb) {
-                    shutterText = ExposureMath.formatDuration(actual).replace(" ", "");
-                    boxed = true;
-                } else {
-                    usable = false;
-                }
-                if (usable && c.corrected) {
-                    shutterText += "*";
-                    anyCorrected = true;
-                }
-                if (usable && c.unsupported) {
-                    shutterText += "!";
-                    anyUnsupported = true;
-                }
-            }
-            scaleRows.addView(scaleRow(shutterText, tag, boxed, apertures.names[i], apertures.full[i]));
-        }
-        scaleFlags = new boolean[]{anyCorrected, anyUnsupported};
-    }
-
-    /** "1/125" → "125", as on a shutter dial; seconds keep their mark. */
-    private static String shortShutter(String name) {
-        return name.startsWith("1/") ? name.substring(2) : name;
-    }
-
-    private View scaleRow(String shutter, String tag, boolean boxed, String aperture, boolean full) {
-        boolean labelled = full || interLabels;
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        float size = full ? T_SCALE : T_SCALE_MINOR;
-
-        LinearLayout shutterSide = new LinearLayout(this);
-        shutterSide.setOrientation(LinearLayout.HORIZONTAL);
-        shutterSide.setGravity(Gravity.CENTER_VERTICAL | (leftHand ? Gravity.START : Gravity.END));
-        shutterSide.setPadding(leftHand ? dp(8) : 0, 0, leftHand ? 0 : dp(8), 0);
-        if (labelled && !shutter.isEmpty()) {
-            TextView s = text(shutter, boxed ? T_BOX : size, INK);
-            s.setSingleLine(true);
-            if (boxed) {
-                GradientDrawable box = new GradientDrawable();
-                box.setStroke(dp(1.5f), INK);
-                box.setCornerRadius(dp(9));
-                s.setBackground(box);
-                s.setPadding(dp(5), dp(2), dp(5), dp(2));
-            }
-            TextView t = text(tag, 9, Color.rgb(170, 90, 0));
-            if (leftHand) {
-                shutterSide.addView(s);
-                shutterSide.addView(t);
-            } else {
-                shutterSide.addView(t);
-                shutterSide.addView(s);
-            }
-        }
-
-        View dot = new View(this);
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(DOT);
-        dot.setBackground(d);
-        int dotSize = dp(full ? 7 : 5);
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dotSize, dotSize);
-        dotParams.setMargins(-dotSize / 2, 0, -dotSize / 2, 0);
-
-        TextView a = text(labelled ? aperture : "", size, full ? Color.WHITE : Color.rgb(170, 170, 170));
-        a.setSingleLine(true);
-        a.setGravity(Gravity.CENTER_VERTICAL | (leftHand ? Gravity.END : Gravity.START));
-        a.setPadding(leftHand ? 0 : dp(10), 0, leftHand ? dp(10) : 0, 0);
-
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, SCALE_SPLIT);
-        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f - SCALE_SPLIT);
-        if (leftHand) {
-            row.addView(a, ap);
-            row.addView(dot, dotParams);
-            row.addView(shutterSide, sp);
-        } else {
-            row.addView(shutterSide, sp);
-            row.addView(dot, dotParams);
-            row.addView(a, ap);
-        }
-        return row;
+        scaleView.configure(apertures, shutters, bulb, currentFilm(), interLabels, leftHand);
+        double evAtIso = Double.isNaN(ev) ? Double.NaN
+                : ev + ExposureMath.log2(currentIso() / 100.0) - totalCompStops();
+        scaleView.setEv(evAtIso);
     }
 
     private void refreshStatus() {
@@ -1257,8 +1154,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             lines.add("点按取景画面添加测光点");
         }
         if (!calibrated && engineKey != null) lines.add("未校准：设置 → 校准");
-        if (scaleFlags[0]) lines.add("* 已按倒易律补偿");
-        if (scaleFlags[1]) lines.add("! 超出胶卷的倒易律数据");
+        if (scaleView.anyCorrected) lines.add("* 已按倒易律补偿");
+        if (scaleView.anyUnsupported) lines.add("! 超出胶卷的倒易律数据");
         measureStatus.setText(String.join("\n", lines.subList(0, Math.min(3, lines.size()))));
     }
 
