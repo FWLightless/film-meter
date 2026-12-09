@@ -116,7 +116,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private HistogramView histView;
     private TextureView textureView;
     private SpotOverlay overlay;
-    private boolean lumaMode = true;
+    private boolean lumaMode = false;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
@@ -234,7 +234,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         pinhole = prefs.getBoolean("pinhole", false);
         mono = prefs.getBoolean("mono", false);
         histogram = prefs.getBoolean("histogram", false);
-        lumaMode = prefs.getBoolean("lumaMode", true);
+        lumaMode = prefs.getBoolean("lumaMode2", false);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
         compLocked = prefs.getBoolean("compLocked", false);
@@ -295,7 +295,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("pinhole", pinhole)
                 .putBoolean("mono", mono)
                 .putBoolean("histogram", histogram)
-                .putBoolean("lumaMode", lumaMode)
+                .putBoolean("lumaMode2", lumaMode)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
                 .putBoolean("compLocked", compLocked)
@@ -1702,7 +1702,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }));
             String lens = cameraIds != null && cameraIndex < cameraIds.size() ? cameraIds.get(cameraIndex) : "?";
             meter.addView(divider());
-            meter.addView(switchRow("按亮度测光（暖光下更准）", lumaMode, on -> {
+            meter.addView(switchRow("按亮度测光（实验）", lumaMode, on -> {
                 lumaMode = on;
                 save();
                 if (engine != null) engine.setLuminanceMode(on);

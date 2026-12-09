@@ -229,7 +229,7 @@ final class MeterEngine {
     private double[] staticBlack = {64, 64, 64, 64};
     /** Weights turning black-subtracted (R, G, B) into luminance, scaled so a daylight grey gives Y = G. */
     private double[] lumaWeights;
-    private volatile boolean lumaMode = true;
+    private volatile boolean lumaMode = false;
     private String lumaSource = "无";
     private boolean boostSupported;
     private boolean zoomRatioSupported;
@@ -773,7 +773,11 @@ final class MeterEngine {
                 double minH = tMin * isoMin / 100.0;
                 double maxH = tMax * isoMax / 100.0;
                 requestedH = ExposureMath.clamp(requestedH, minH, maxH);
-                ExposureMath.Setting s = ExposureMath.choose(requestedH, isoMin, isoMax, tMin, tMax,
+                // Raising the phone's ISO costs accuracy (its gain does not match the ISO it reports), so past
+                // the longest base-ISO exposure, accept up to two stops less signal before touching the gain.
+                double baseH = tMax * isoMin / 100.0;
+                double h = requestedH <= baseH ? requestedH : Math.max(baseH, requestedH / 4);
+                ExposureMath.Setting s = ExposureMath.choose(h, isoMin, isoMax, tMin, tMax,
                         flickerHalfPeriod);
                 long exposureNs = Math.round(s.seconds * 1e9);
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
