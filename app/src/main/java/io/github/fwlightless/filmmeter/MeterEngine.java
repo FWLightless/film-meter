@@ -58,9 +58,10 @@ final class MeterEngine {
     static final int METER_CENTER = 1;
     static final int METER_AVERAGE = 2;
     static final int METER_MATRIX = 3;
-    /** Matrix zones along the sensor's long and short side (portrait: 5 columns x 7 rows). */
-    private static final int ZONES_LONG = 7;
-    private static final int ZONES_SHORT = 5;
+    static final int METER_HIGHLIGHT = 4;
+    /** Fine zone grid for whole-frame patterns, along the sensor's long and short side; divisible by 5. */
+    private static final int ZONES_LONG = 20;
+    private static final int ZONES_SHORT = 15;
 
     static final String MODE_RAW = "RAW";
     static final String MODE_YUV = "YUV";
@@ -110,6 +111,9 @@ final class MeterEngine {
         double[] zoneMeans;
         int zoneCols = 1;
         int zoneRows = 1;
+        /** Histogram of raw sample values for highlight priority; bins span 0..histogramMax. */
+        long[] histogram;
+        double histogramMax;
     }
 
     private final Context context;
@@ -550,7 +554,7 @@ final class MeterEngine {
             long ts = image.getTimestamp();
             RectF region = calibrating ? CALIBRATION_REGION : displayRegion;
             Rect rect = mapRegion(region, sensorOrientation, image.getWidth(), image.getHeight());
-            boolean zones = !calibrating && meteringMode == METER_MATRIX;
+            boolean zones = !calibrating && meteringMode != METER_SPOT;
             FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect, zones) : yuvStat(image, rect, zones);
             if (stat == null) return;
             FrameMeta meta = pendingMeta.remove(ts);
@@ -585,7 +589,7 @@ final class MeterEngine {
         int[][] offsets = greenOffsets();
         int step = samplingStep(rect, 2);
         double saturation = staticWhite * 0.97;
-        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight());
+        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight(), staticWhite);
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
@@ -610,13 +614,17 @@ final class MeterEngine {
         final int rows;
         final long[] sums;
         final int[] counts;
+        final long[] histogram;
+        final double histogramMax;
 
-        ZoneGrid(Rect rect, boolean zones, boolean landscape) {
+        ZoneGrid(Rect rect, boolean zones, boolean landscape, double maxValue) {
             this.rect = rect;
             cols = zones ? (landscape ? ZONES_LONG : ZONES_SHORT) : 1;
             rows = zones ? (landscape ? ZONES_SHORT : ZONES_LONG) : 1;
             sums = new long[cols * rows];
             counts = new int[cols * rows];
+            histogramMax = maxValue + 1;
+            histogram = zones ? new long[1024] : null;
         }
 
         int zoneOf(int x, int y) {
@@ -629,6 +637,10 @@ final class MeterEngine {
         void add(int zone, int v) {
             sums[zone] += v;
             counts[zone]++;
+            if (histogram != null) {
+                int bin = (int) (v * histogram.length / histogramMax);
+                histogram[Math.max(0, Math.min(histogram.length - 1, bin))]++;
+            }
         }
 
         FrameStat toStat(int saturated) {
@@ -649,6 +661,8 @@ final class MeterEngine {
                 }
                 stat.zoneCols = cols;
                 stat.zoneRows = rows;
+                stat.histogram = histogram;
+                stat.histogramMax = histogramMax;
             }
             return stat;
         }
@@ -660,7 +674,7 @@ final class MeterEngine {
         int rowStride = plane.getRowStride();
         int pixelStride = plane.getPixelStride();
         int step = samplingStep(rect, 1);
-        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight());
+        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight(), 255);
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top; y < rect.bottom; y += step) {
@@ -728,10 +742,34 @@ final class MeterEngine {
             effectiveIso = meta.iso * meta.boost / 100.0;
         }
         double signal = (stat.mean - black) / scale;
-        if (stat.zoneMeans != null) {
-            double[] zoneSignals = new double[stat.zoneMeans.length];
-            for (int i = 0; i < zoneSignals.length; i++) zoneSignals[i] = (stat.zoneMeans[i] - black) / scale;
-            double m = ExposureMath.matrixSignal(zoneSignals, stat.zoneCols, stat.zoneRows);
+        boolean highlightClipped = false;
+        if (stat.zoneMeans != null && !calibrating) {
+            double[] zones = new double[stat.zoneMeans.length];
+            for (int i = 0; i < zones.length; i++) zones[i] = (stat.zoneMeans[i] - black) / scale;
+            double m = Double.NaN;
+            switch (meteringMode) {
+                case METER_AVERAGE:
+                    m = ExposureMath.averageSignal(zones);
+                    break;
+                case METER_CENTER:
+                    m = ExposureMath.centerWeightedSignal(zones, stat.zoneCols, stat.zoneRows);
+                    break;
+                case METER_MATRIX:
+                    m = ExposureMath.matrixSignal(
+                            ExposureMath.regroup(zones, stat.zoneCols, stat.zoneRows, 5, 5));
+                    break;
+                case METER_HIGHLIGHT:
+                    if (stat.histogram != null) {
+                        double p95 = (ExposureMath.percentile(stat.histogram, 0.95, stat.histogramMax) - black)
+                                / scale;
+                        highlightClipped = p95 > 0.9;
+                        // The highlight should land HIGHLIGHT_PLACEMENT_STOPS above mid-grey.
+                        m = p95 / Math.pow(2, ExposureMath.HIGHLIGHT_PLACEMENT_STOPS);
+                    }
+                    break;
+                default:
+                    break;
+            }
             if (!Double.isNaN(m)) signal = m;
         }
 
@@ -746,8 +784,14 @@ final class MeterEngine {
         double minH = tMin * isoMin / 100.0;
         double maxH = tMax * isoMax / 100.0;
         // A spot must not clip at all; a whole-frame reading tolerates clipped lamps or windows in the frame.
-        boolean wholeFrame = meteringMode == METER_AVERAGE || meteringMode == METER_MATRIX;
-        boolean saturated = stat.saturatedFraction > (wholeFrame ? 0.25 : 0.02) || signal > 0.9;
+        boolean saturated;
+        if (meteringMode == METER_SPOT) {
+            saturated = stat.saturatedFraction > 0.02 || signal > 0.9;
+        } else if (meteringMode == METER_HIGHLIGHT) {
+            saturated = highlightClipped;
+        } else {
+            saturated = stat.saturatedFraction > 0.25 || signal > 0.9;
+        }
 
         Reading reading = new Reading();
         reading.signal = signal;

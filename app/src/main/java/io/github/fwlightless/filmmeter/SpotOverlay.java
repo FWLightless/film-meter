@@ -18,8 +18,7 @@ final class SpotOverlay extends View {
     private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint thin = new Paint(Paint.ANTI_ALIAS_FLAG);
     private RectF region = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
-    private boolean whole;
-    private boolean grid;
+    private int mode = MeterEngine.METER_SPOT;
     private Listener listener;
 
     SpotOverlay(Context context) {
@@ -39,10 +38,9 @@ final class SpotOverlay extends View {
         listener = l;
     }
 
-    void setRegion(RectF r, boolean wholeFrame, boolean matrixGrid) {
+    void setRegion(RectF r, int meteringMode) {
         region = new RectF(r);
-        whole = wholeFrame;
-        grid = matrixGrid;
+        mode = meteringMode;
         invalidate();
     }
 
@@ -50,20 +48,17 @@ final class SpotOverlay extends View {
     protected void onDraw(Canvas canvas) {
         float w = getWidth();
         float h = getHeight();
-        if (whole) {
+        if (mode != MeterEngine.METER_SPOT) {
             RectF frame = new RectF(6, 6, w - 6, h - 6);
             canvas.drawRect(frame, shadow);
             canvas.drawRect(frame, stroke);
-            if (grid) {
-                // Portrait view of the 7 x 5 sensor zones: 5 columns, 7 rows.
+            if (mode == MeterEngine.METER_MATRIX) {
                 for (int i = 1; i < 5; i++) {
-                    float x = w * i / 5f;
-                    canvas.drawLine(x, 6, x, h - 6, thin);
+                    canvas.drawLine(w * i / 5f, 6, w * i / 5f, h - 6, thin);
+                    canvas.drawLine(6, h * i / 5f, w - 6, h * i / 5f, thin);
                 }
-                for (int i = 1; i < 7; i++) {
-                    float y = h * i / 7f;
-                    canvas.drawLine(6, y, w - 6, y, thin);
-                }
+            } else if (mode == MeterEngine.METER_CENTER) {
+                canvas.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 3f, thin);
             }
             return;
         }

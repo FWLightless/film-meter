@@ -221,35 +221,102 @@ public final class ExposureMath {
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    // Matrix metering
+    // Whole-frame metering patterns. Zone values are linear signals (black level removed), row-major.
+
+    /** Plain mean of all zones, each zone counted equally. */
+    public static double averageSignal(double[] zones) {
+        double sum = 0;
+        int n = 0;
+        for (double z : zones) {
+            if (Double.isNaN(z)) continue;
+            sum += z;
+            n++;
+        }
+        return n > 0 ? sum / n : Double.NaN;
+    }
 
     /**
-     * Matrix metering: a centre-weighted mean of zone brightness in which zones far brighter than the scene's
-     * median (lamps, sky) are limited to 1.5 stops above it and very dark zones to 3 stops below, so neither
-     * drags the reading. [zoneSignals] are linear signals (black level already removed).
+     * Centre-weighted mean: Gaussian weights over the frame (coordinates -1..1 on each axis, sigma 0.35), so the
+     * central third carries most of the reading and the edges still count a little.
      */
-    public static double matrixSignal(double[] zoneSignals, int cols, int rows) {
-        double[] logs = new double[zoneSignals.length];
-        int n = 0;
-        for (double z : zoneSignals) if (!Double.isNaN(z)) logs[n++] = log2(Math.max(z, 1e-6));
-        if (n == 0) return Double.NaN;
-        double med = median(java.util.Arrays.copyOf(logs, n));
-        double lo = Math.pow(2, med - 3);
-        double hi = Math.pow(2, med + 1.5);
+    public static double centerWeightedSignal(double[] zones, int cols, int rows) {
         double sum = 0;
         double weights = 0;
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                double z = zoneSignals[r * cols + c];
+                double z = zones[r * cols + c];
                 if (Double.isNaN(z)) continue;
                 double dx = (c + 0.5) / cols * 2 - 1;
                 double dy = (r + 0.5) / rows * 2 - 1;
-                double w = 0.35 + Math.exp(-(dx * dx + dy * dy) / (2 * 0.45 * 0.45));
-                sum += w * clamp(Math.max(z, 1e-6), lo, hi);
+                double w = Math.exp(-(dx * dx + dy * dy) / (2 * 0.35 * 0.35));
+                sum += w * z;
                 weights += w;
             }
         }
         return weights > 0 ? sum / weights : Double.NaN;
+    }
+
+    /** Groups a fine grid into a coarse grid of [outCols] x [outRows] by averaging blocks. */
+    public static double[] regroup(double[] zones, int cols, int rows, int outCols, int outRows) {
+        double[] out = new double[outCols * outRows];
+        int[] counts = new int[out.length];
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                double z = zones[r * cols + c];
+                if (Double.isNaN(z)) continue;
+                int i = (r * outRows / rows) * outCols + (c * outCols / cols);
+                out[i] += z;
+                counts[i]++;
+            }
+        }
+        for (int i = 0; i < out.length; i++) out[i] = counts[i] > 0 ? out[i] / counts[i] : Double.NaN;
+        return out;
+    }
+
+    /**
+     * Matrix (evaluative) metering on a 5 x 5 grid: zones more than 2.5 stops brighter or darker than the median
+     * zone are outliers (lamps, windows, deep shadow) and are dropped; of the rest, the two brightest and two
+     * darkest are also dropped; the remaining zones are averaged.
+     */
+    public static double matrixSignal(double[] zones5x5) {
+        double[] valid = new double[zones5x5.length];
+        int n = 0;
+        for (double z : zones5x5) if (!Double.isNaN(z)) valid[n++] = Math.max(z, 1e-6);
+        if (n == 0) return Double.NaN;
+        valid = java.util.Arrays.copyOf(valid, n);
+        double med = median(valid);
+        double lo = med / Math.pow(2, 2.5);
+        double hi = med * Math.pow(2, 2.5);
+        double[] kept = new double[n];
+        int k = 0;
+        for (double z : valid) if (z >= lo && z <= hi) kept[k++] = z;
+        kept = java.util.Arrays.copyOf(kept, k);
+        java.util.Arrays.sort(kept);
+        int trim = kept.length > 8 ? 2 : 0;
+        double sum = 0;
+        int m = 0;
+        for (int i = trim; i < kept.length - trim; i++) {
+            sum += kept[i];
+            m++;
+        }
+        return m > 0 ? sum / m : med;
+    }
+
+    /** How far above mid-grey highlight-priority metering places the 95th-percentile highlight, in stops. */
+    public static final double HIGHLIGHT_PLACEMENT_STOPS = 2.0;
+
+    /** Value (as a fraction of [maxValue]) below which [fraction] of the histogram's samples fall. */
+    public static double percentile(long[] histogram, double fraction, double maxValue) {
+        long total = 0;
+        for (long h : histogram) total += h;
+        if (total == 0) return Double.NaN;
+        long target = (long) Math.ceil(total * fraction);
+        long running = 0;
+        for (int i = 0; i < histogram.length; i++) {
+            running += histogram[i];
+            if (running >= target) return (i + 0.5) / histogram.length * maxValue;
+        }
+        return maxValue;
     }
 
     public static double median(double[] v) {

@@ -121,31 +121,62 @@ public class ExposureMathTest {
     }
 
     @Test
-    public void matrixUniformSceneEqualsZoneValue() {
-        double[] z = new double[35];
-        java.util.Arrays.fill(z, 0.125);
-        assertEquals(0.125, ExposureMath.matrixSignal(z, 7, 5), 1e-9);
+    public void uniformSceneIsTheSameInEveryPattern() {
+        double[] fine = new double[20 * 15];
+        java.util.Arrays.fill(fine, 0.125);
+        assertEquals(0.125, ExposureMath.averageSignal(fine), 1e-9);
+        assertEquals(0.125, ExposureMath.centerWeightedSignal(fine, 20, 15), 1e-9);
+        assertEquals(0.125, ExposureMath.matrixSignal(ExposureMath.regroup(fine, 20, 15, 5, 5)), 1e-9);
     }
 
     @Test
-    public void matrixLimitsBrightLamp() {
-        double[] z = new double[35];
-        java.util.Arrays.fill(z, 0.1);
-        z[0] = 0.9; // a lamp in the corner, more than 3 stops above the rest
-        double matrix = ExposureMath.matrixSignal(z, 7, 5);
-        double plainMean = (0.1 * 34 + 0.9) / 35;
-        assertTrue(matrix < plainMean);
-        assertTrue(matrix > 0.1);
+    public void regroupAveragesBlocks() {
+        double[] fine = new double[20 * 15];
+        for (int r = 0; r < 15; r++) for (int c = 0; c < 20; c++) fine[r * 20 + c] = c < 4 ? 1.0 : 0.0;
+        double[] coarse = ExposureMath.regroup(fine, 20, 15, 5, 5);
+        assertEquals(1.0, coarse[0], 1e-9);
+        assertEquals(0.0, coarse[1], 1e-9);
+        assertEquals(1.0, coarse[20], 1e-9);
     }
 
     @Test
-    public void matrixWeightsCentre() {
-        double[] z = new double[35];
+    public void matrixDropsALampButAverageDoesNot() {
+        double[] z = new double[25];
         java.util.Arrays.fill(z, 0.1);
-        double[] brightCentre = z.clone();
-        brightCentre[2 * 7 + 3] = 0.2;
-        double[] brightCorner = z.clone();
-        brightCorner[0] = 0.2;
-        assertTrue(ExposureMath.matrixSignal(brightCentre, 7, 5) > ExposureMath.matrixSignal(brightCorner, 7, 5));
+        z[0] = 1.0;  // lamp, more than 2.5 stops above the median
+        z[24] = 0.001; // deep shadow
+        assertEquals(0.1, ExposureMath.matrixSignal(z), 1e-9);
+        assertTrue(ExposureMath.averageSignal(z) > 0.13);
+    }
+
+    @Test
+    public void matrixTrimsTwoEachSide() {
+        double[] z = new double[25];
+        for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers
+        // Drop 0.100, 0.101 and 0.123, 0.124: the mean of the rest is the middle value 0.112.
+        assertEquals(0.112, ExposureMath.matrixSignal(z), 1e-9);
+    }
+
+    @Test
+    public void centerWeightingFavoursTheMiddle() {
+        double[] centre = new double[20 * 15];
+        double[] edge = new double[20 * 15];
+        java.util.Arrays.fill(centre, 0.1);
+        java.util.Arrays.fill(edge, 0.1);
+        centre[7 * 20 + 10] = 1.0;
+        edge[0] = 1.0;
+        assertTrue(ExposureMath.centerWeightedSignal(centre, 20, 15)
+                > ExposureMath.centerWeightedSignal(edge, 20, 15) + 0.005);
+    }
+
+    @Test
+    public void percentileFromHistogram() {
+        long[] h = new long[100];
+        for (int i = 0; i < 100; i++) h[i] = 1;
+        assertEquals(0.945, ExposureMath.percentile(h, 0.95, 1.0), 1e-9);
+        long[] dark = new long[100];
+        dark[10] = 96;
+        dark[90] = 4;
+        assertEquals(0.105, ExposureMath.percentile(dark, 0.95, 1.0), 1e-9);
     }
 }

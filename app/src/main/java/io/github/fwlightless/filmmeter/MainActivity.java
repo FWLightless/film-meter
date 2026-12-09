@@ -36,8 +36,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final int AMBER = Color.rgb(255, 196, 0);
     private static final int GREY = Color.rgb(150, 150, 150);
 
-    private static final String[] REGION_NAMES = {"点测", "中央", "平均", "矩阵"};
-    private static final float[] REGION_HALF_WIDTH = {0.05f, 0.18f, 0f, 0f};
+    // Indexes match MeterEngine.METER_*.
+    private static final String[] REGION_NAMES = {"单点", "中央重点", "全画面平均", "矩阵（评价）", "高光优先"};
+    private static final String[] REGION_DESCRIPTIONS = {
+            "点按取景画面测一小块区域，并把它放在中间灰。",
+            "高斯加权的平均亮度，偏重画面中央三分之一。",
+            "整个画面的无加权平均亮度。",
+            "5×5 分区，剔除比中位数亮或暗 2.5 档以上的分区，再去掉余下最亮和最暗各两个，取其余平均。",
+            "按第 95 百分位的高光曝光，把它放在中间灰以上 2 档，保留明亮细节（适合反转片）。"};
+    private static final float SPOT_HALF_WIDTH = 0.05f;
     private static final String[] FLICKER_NAMES = {"防频闪 60Hz", "防频闪 50Hz", "防频闪 关"};
     private static final double[] FLICKER_HALF_PERIOD = {1.0 / 120, 1.0 / 100, 0};
     private static final double[] EQUIV_APERTURES = {1.4, 2, 2.8, 4, 5.6, 8, 11, 16};
@@ -79,7 +86,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         apertureIndex = prefs.getInt("aperture", 9);
         shutterIndex = prefs.getInt("shutter", 21);
         compThirds = prefs.getInt("comp", 0);
-        regionMode = prefs.getInt("region", 0);
+        regionMode = Math.max(0, Math.min(REGION_NAMES.length - 1, prefs.getInt("region", 0)));
         flickerMode = prefs.getInt("flicker", 0);
         cameraIndex = prefs.getInt("camera", 0);
         aperturePriority = prefs.getBoolean("aperturePriority", true);
@@ -183,12 +190,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         });
 
         LinearLayout row2 = hrow();
-        regionButton = button("", v -> {
-            regionMode = (regionMode + 1) % REGION_NAMES.length;
-            save();
-            applyRegion();
-            refreshControls();
-        });
+        regionButton = button("", v -> showMeteringModeDialog());
         flickerButton = button("", v -> {
             flickerMode = (flickerMode + 1) % FLICKER_NAMES.length;
             save();
@@ -216,7 +218,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         diagText.setPadding(0, dp(10), 0, 0);
         panel.addView(diagText);
         TextView tip = text(12, GREY);
-        tip.setText("轻点预览可移动测光点；音量下键可锁定读数。矩阵测光会压低灯光、天空等过亮区域的影响。");
+        tip.setText("单点模式下轻点预览可移动测光点；音量下键可锁定读数。");
         panel.addView(tip);
 
         setContentView(root);
@@ -572,7 +574,30 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     // Metering region
 
     private boolean wholeFrame() {
-        return regionMode == MeterEngine.METER_AVERAGE || regionMode == MeterEngine.METER_MATRIX;
+        return regionMode != MeterEngine.METER_SPOT;
+    }
+
+    private void showMeteringModeDialog() {
+        CharSequence[] items = new CharSequence[REGION_NAMES.length];
+        for (int i = 0; i < items.length; i++) {
+            android.text.SpannableString item = new android.text.SpannableString(
+                    REGION_NAMES[i] + "\n" + REGION_DESCRIPTIONS[i]);
+            item.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, REGION_NAMES[i].length(), 0);
+            item.setSpan(new android.text.style.RelativeSizeSpan(0.8f), REGION_NAMES[i].length() + 1,
+                    item.length(), 0);
+            items[i] = item;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("测光模式")
+                .setSingleChoiceItems(items, regionMode, (d, which) -> {
+                    regionMode = which;
+                    save();
+                    applyRegion();
+                    refreshControls();
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void onSpotMoved(float x, float y) {
@@ -585,7 +610,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private RectF currentRegion() {
         if (wholeFrame()) return new RectF(0f, 0f, 1f, 1f);
-        float hw = REGION_HALF_WIDTH[regionMode];
+        float hw = SPOT_HALF_WIDTH;
         float hh = hw * 3f / 4f; // the preview is 3:4, so this keeps the area square on screen
         float cx = Math.max(hw, Math.min(1f - hw, spotX));
         float cy = Math.max(hh, Math.min(1f - hh, spotY));
@@ -594,7 +619,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void applyRegion() {
         RectF r = currentRegion();
-        overlay.setRegion(r, wholeFrame(), regionMode == MeterEngine.METER_MATRIX);
+        overlay.setRegion(r, regionMode);
         if (engine != null) {
             engine.setRegion(r);
             engine.setMeteringMode(regionMode);
