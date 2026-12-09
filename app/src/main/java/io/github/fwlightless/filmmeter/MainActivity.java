@@ -880,9 +880,63 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         calibrated = prefs.contains(refKey);
         reference = calibrated ? prefs.getFloat(refKey, 0f) : MeterEngine.defaultReference(key);
         fineSixths = prefs.getInt("fine_" + key, 0);
-        if (engine != null) engine.setReference(reference);
+        if (engine != null) {
+            engine.setReference(reference);
+            double[][] lin = loadLinearity(key);
+            engine.setLinearity(lin == null ? null : lin[0], lin == null ? null : lin[1]);
+        }
         applyZoomAndRegions();
         refreshAll();
+    }
+
+    private double[][] loadLinearity(String key) {
+        String raw = prefs.getString("lin_" + key, "");
+        if (raw.isEmpty()) return null;
+        String[] parts = raw.split(",");
+        double[] t = new double[parts.length];
+        double[] e = new double[parts.length];
+        try {
+            for (int i = 0; i < parts.length; i++) {
+                String[] te = parts[i].split(":");
+                t[i] = Double.parseDouble(te[0]);
+                e[i] = Double.parseDouble(te[1]);
+            }
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        return new double[][]{t, e};
+    }
+
+    /** "1/8 −0.1 · 1/4 −0.7" in stops, for the long exposures only. */
+    private String linearitySummary(double[] t, double[] e) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < t.length; i++) {
+            if (t[i] < 1 / 30.0 * 1.01) continue;
+            out.add(String.format(Locale.US, "%s %+.1f", ExposureMath.formatDuration(t[i]), ExposureMath.log2(e[i])));
+        }
+        return out.isEmpty() ? "无长曝光数据" : String.join(" · ", out) + " 档";
+    }
+
+    @Override
+    public void onLinearityDone(boolean ok, double[] t, double[] e, String message) {
+        if (!ok) {
+            new AlertDialog.Builder(this).setTitle("长曝光检查失败").setMessage(message).setPositiveButton("好", null).show();
+            return;
+        }
+        if (engineKey != null) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < t.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(t[i]).append(':').append(e[i]);
+            }
+            prefs.edit().putString("lin_" + engineKey, sb.toString()).apply();
+        }
+        double worst = 1;
+        for (double v : e) worst = Math.min(worst, v);
+        String note = "实际进光（相对短曝光）：\n" + linearitySummary(t, e)
+                + (worst < 0.89 ? "\n\n手机的长曝光确实偏短，已自动修正，暗处读数会更准。"
+                : "\n\n长曝光基本准确，不需要修正。");
+        new AlertDialog.Builder(this).setTitle("长曝光检查完成").setMessage(note).setPositiveButton("好", null).show();
     }
 
     @Override
@@ -1683,6 +1737,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (r.gainRaised) sb.append("\n已提高手机 ISO（高 ISO 增益未经验证）");
         }
         sb.append(String.format(Locale.US, "\n微调 %+.2f 档 · 取景放大 %.2f×", fineSixths / 6.0, zoom()));
+        double[][] lin = loadLinearity(engineKey);
+        sb.append("\n长曝光修正 ").append(lin == null ? "未检查" : linearitySummary(lin[0], lin[1]));
         return sb.toString();
     }
 
@@ -2070,6 +2126,27 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             d[0].dismiss();
         }));
         body.addView(day, cardParams());
+
+        LinearLayout lin = card("长曝光检查");
+        double[][] linNow = loadLinearity(engineKey);
+        lin.addView(text("暗处读数偏差时用。对着一面均匀、偏暗的墙（室内灯光下，离灯远一些），手机放稳不动约 10 秒。"
+                + "会从 1/120 秒到 1/2 秒逐级曝光，检查长曝光是否真的进了那么多光，并自动修正。", 13, MUTED));
+        lin.addView(text(linNow == null ? "尚未检查" : "当前：" + linearitySummary(linNow[0], linNow[1]), 13, Color.WHITE));
+        lin.addView(outlineButton("开始检查", v -> {
+            if (engine != null) {
+                engine.startLinearityTest();
+                Toast.makeText(this, "保持不动，约 10 秒…", Toast.LENGTH_LONG).show();
+            }
+            d[0].dismiss();
+        }));
+        if (linNow != null) {
+            lin.addView(outlineButton("清除修正", v -> {
+                prefs.edit().remove("lin_" + engineKey).apply();
+                if (engine != null) engine.setLinearity(null, null);
+                d[0].dismiss();
+            }));
+        }
+        body.addView(lin, cardParams());
 
         LinearLayout fine = card("微调");
         TextView value = text("", 15, Color.WHITE);

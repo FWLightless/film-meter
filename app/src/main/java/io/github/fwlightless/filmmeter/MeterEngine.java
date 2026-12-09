@@ -91,6 +91,9 @@ final class MeterEngine {
 
         void onCalibrationDone(boolean ok, double reference, double aeEv100, String message);
 
+        /** Long-exposure check finished: per exposure time, the fraction of the expected light that arrived. */
+        void onLinearityDone(boolean ok, double[] seconds, double[] efficiency, String message);
+
         void onEngineError(String message);
     }
 
@@ -121,7 +124,10 @@ final class MeterEngine {
     }
 
     private static final class FrameMeta {
+        /** Exposure time corrected by the long-exposure table; what the light actually received. */
         double seconds;
+        /** Exposure time as the camera reported it. */
+        double reportedSeconds;
         int iso;
         int boost = 100;
         double black = Double.NaN;
@@ -191,6 +197,20 @@ final class MeterEngine {
     private int isoMax = 3200;
     private double tMin = 1e-4;
     private double tMax = MAX_METER_SECONDS;
+    private double sensorMaxSeconds = MAX_METER_SECONDS;
+
+    // Long-exposure check: exposure times stepped at base ISO, light received per second compared.
+    private static final double[] LIN_TIMES = {1 / 120.0, 1 / 60.0, 1 / 30.0, 1 / 15.0, 1 / 8.0, 1 / 4.0, 1 / 2.0};
+    private boolean linTesting;
+    private int linIndex;
+    private int linSkip;
+    private double linSum;
+    private int linCount;
+    private long linStartMs;
+    private final List<double[]> linSamples = new ArrayList<>();
+    /** Correction table: exposure time and the fraction of light received relative to short exposures. */
+    private volatile double[] linTimes;
+    private volatile double[] linEfficiency;
     private int sensorOrientation = 90;
     private int cfa = -1;
     private double staticWhite = 1023;
@@ -332,6 +352,121 @@ final class MeterEngine {
         });
     }
 
+    /** Sets the long-exposure correction measured earlier; null clears it. */
+    void setLinearity(double[] times, double[] efficiency) {
+        if (times == null || efficiency == null || times.length != efficiency.length || times.length == 0) {
+            linTimes = null;
+            linEfficiency = null;
+        } else {
+            linTimes = times.clone();
+            linEfficiency = efficiency.clone();
+        }
+    }
+
+    /** Fraction of the light a [seconds] exposure really collects, interpolated in log time. */
+    private double efficiency(double seconds) {
+        double[] t = linTimes;
+        double[] e = linEfficiency;
+        if (t == null || e == null || seconds <= t[0]) return 1.0;
+        if (seconds >= t[t.length - 1]) return e[e.length - 1];
+        for (int i = 1; i < t.length; i++) {
+            if (seconds <= t[i]) {
+                double f = ExposureMath.log2(seconds / t[i - 1]) / ExposureMath.log2(t[i] / t[i - 1]);
+                return e[i - 1] + f * (e[i] - e[i - 1]);
+            }
+        }
+        return 1.0;
+    }
+
+    /**
+     * Steps the exposure time at base ISO over a steady, dimly lit surface and checks that the signal grows in
+     * proportion. Some phones shorten long exposures without saying so.
+     */
+    void startLinearityTest() {
+        Handler h = handler;
+        if (h == null) return;
+        h.post(() -> {
+            if (session == null || !MODE_RAW.equals(mode)) {
+                postLinearity(false, null, null, session == null ? "相机还没准备好" : "需要 RAW 测光引擎");
+                return;
+            }
+            linTesting = true;
+            linIndex = 0;
+            linSkip = 0;
+            linSum = 0;
+            linCount = 0;
+            linSamples.clear();
+            linStartMs = SystemClock.elapsedRealtime();
+            applyRequest();
+        });
+    }
+
+    private void postLinearity(boolean ok, double[] t, double[] e, String message) {
+        mainHandler.post(() -> listener.onLinearityDone(ok, t, e, message));
+    }
+
+    private void collectLinearity(FrameMeta meta, double signal, FrameStat stat) {
+        if (SystemClock.elapsedRealtime() - linStartMs > 25_000) {
+            finishLinearity();
+            return;
+        }
+        double target = LIN_TIMES[linIndex];
+        if (Math.abs(meta.reportedSeconds - target) > target * 0.05 || meta.iso > isoMin * 1.05) return;
+        if (linSkip < 2) { // let the sensor settle on the new setting
+            linSkip++;
+            return;
+        }
+        linSum += signal;
+        linCount++;
+        if (linCount < 4) return;
+        double mean = linSum / linCount;
+        linSamples.add(new double[]{target, mean, stat.saturatedFraction});
+        boolean clipped = mean > 0.7 || stat.saturatedFraction > 0.02;
+        linIndex++;
+        if (clipped || linIndex >= LIN_TIMES.length || LIN_TIMES[linIndex] > sensorMaxSeconds * 1.01) {
+            finishLinearity();
+            return;
+        }
+        linSkip = 0;
+        linSum = 0;
+        linCount = 0;
+        applyRequest();
+    }
+
+    private void finishLinearity() {
+        linTesting = false;
+        applyRequest();
+        // Reference: the longest exposure up to 1/30 s with enough signal to trust.
+        double[] ref = null;
+        for (double[] sample : linSamples) {
+            if (sample[0] <= 1 / 30.0 * 1.01 && sample[1] >= 0.006 && sample[1] <= 0.7) ref = sample;
+        }
+        if (ref == null) {
+            postLinearity(false, null, null, linSamples.isEmpty() ? "没有拿到稳定的画面，请保持不动再试"
+                    : "画面太亮：请对着更暗一些的墙面（室内灯光下、离灯远一点）再试");
+            return;
+        }
+        List<double[]> good = new ArrayList<>();
+        for (double[] sample : linSamples) {
+            if (sample[1] < 0.006 || sample[1] > 0.7 || sample[2] > 0.02) continue;
+            double e = (sample[1] / sample[0]) / (ref[1] / ref[0]);
+            good.add(new double[]{sample[0], e});
+        }
+        if (good.isEmpty() || good.get(good.size() - 1)[0] < 1 / 8.0 * 0.99) {
+            postLinearity(false, null, null, "画面太亮，长曝光会过曝：请对着更暗一些的墙面再试");
+            return;
+        }
+        double[] t = new double[good.size()];
+        double[] e = new double[good.size()];
+        for (int i = 0; i < t.length; i++) {
+            t[i] = good.get(i)[0];
+            // Short exposures are the reference; only ever correct long ones downwards.
+            e[i] = t[i] <= ref[0] ? 1.0 : ExposureMath.clamp(good.get(i)[1], 0.2, 1.05);
+        }
+        setLinearity(t, e);
+        postLinearity(true, t, e, null);
+    }
+
     void startAutoExposureCalibration() {
         Handler h = handler;
         if (h == null) return;
@@ -408,6 +543,10 @@ final class MeterEngine {
             tMin = expRange.getLower() / 1e9;
             tMax = Math.min(expRange.getUpper() / 1e9, MAX_METER_SECONDS);
         }
+        Long maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
+        if (maxFrame != null && maxFrame > 0) tMax = Math.min(tMax, maxFrame / 1e9);
+        sensorMaxSeconds = expRange != null ? expRange.getUpper() / 1e9 : tMax;
+        if (maxFrame != null && maxFrame > 0) sensorMaxSeconds = Math.min(sensorMaxSeconds, maxFrame / 1e9);
         Integer orientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         if (orientation != null) sensorOrientation = orientation;
 
@@ -581,7 +720,15 @@ final class MeterEngine {
                 b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE);
                 b.set(CaptureRequest.TONEMAP_CURVE, new TonemapCurve(line, line, line));
             }
-            if (calibrating) {
+            if (linTesting) {
+                long exposureNs = Math.round(LIN_TIMES[linIndex] * 1e9);
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, isoMin);
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION,
+                        Math.max(Math.max(exposureNs, minFrameDurationNs), 33_333_333L));
+                lastExposureNs = exposureNs;
+            } else if (calibrating) {
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
                 b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO);
             } else {
@@ -620,7 +767,8 @@ final class MeterEngine {
             Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
             if (ts == null || exposure == null || iso == null || exposure <= 0 || iso <= 0) return;
             FrameMeta meta = new FrameMeta();
-            meta.seconds = exposure / 1e9;
+            meta.reportedSeconds = exposure / 1e9;
+            meta.seconds = linTesting ? meta.reportedSeconds : meta.reportedSeconds * efficiency(meta.reportedSeconds);
             meta.iso = iso;
             Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
             if (boost != null && boost > 0) meta.boost = boost;
@@ -964,11 +1112,15 @@ final class MeterEngine {
             scale = 255.0;
             effectiveIso = meta.iso * meta.boost / 100.0;
         }
+        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
+        if (linTesting) {
+            collectLinearity(meta, (stat.mean - black) / scale * zoneGain(shading, stat.area, 0, 0, 1, 1), stat);
+            return;
+        }
         if (!calibrating && (meteringMode == METER_MULTI || meteringMode == METER_AUTO_ZONE)) {
             processPoints(meta, stat, black, scale, effectiveIso);
             return;
         }
-        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
         double signal = (stat.mean - black) / scale * zoneGain(shading, stat.area, 0, 0, 1, 1);
         boolean highlightClipped = false;
         if (stat.zoneMeans != null && !calibrating) {
@@ -1027,7 +1179,7 @@ final class MeterEngine {
         Reading reading = new Reading();
         reading.signal = signal;
         reading.reference = ref;
-        reading.phoneSeconds = meta.seconds;
+        reading.phoneSeconds = meta.reportedSeconds;
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
@@ -1113,7 +1265,7 @@ final class MeterEngine {
             resetAverage();
             Reading empty = new Reading();
             empty.reference = ref;
-            empty.phoneSeconds = meta.seconds;
+            empty.phoneSeconds = meta.reportedSeconds;
             empty.phoneIso = meta.iso;
             empty.label = engineLabel();
             empty.pointEv = new double[0];
@@ -1129,7 +1281,7 @@ final class MeterEngine {
 
         Reading reading = new Reading();
         reading.reference = ref;
-        reading.phoneSeconds = meta.seconds;
+        reading.phoneSeconds = meta.reportedSeconds;
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
