@@ -16,6 +16,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.BlackLevelPattern;
+import android.hardware.camera2.params.LensShadingMap;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -97,6 +98,8 @@ final class MeterEngine {
         double phoneSeconds;
         int phoneIso;
         String label = "";
+        /** RAW only: whether the lens shading map was available to correct vignetting. */
+        boolean shadingCorrected;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
         /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
@@ -113,6 +116,8 @@ final class MeterEngine {
         double black = Double.NaN;
         double white = Double.NaN;
         Integer aeState;
+        /** RAW only: the lens shading (vignetting) gains the ISP would apply. */
+        LensShadingMap shading;
     }
 
     private static final class FrameStat {
@@ -128,6 +133,11 @@ final class MeterEngine {
         /** Multi-spot: raw mean and clipped fraction of each point. */
         double[] pointMeans;
         double[] pointSaturated;
+        /** Measured area in normalized sensor coordinates (left, top, right, bottom). */
+        double[] area;
+        /** Multi-spot: centre of each point, normalized sensor coordinates. */
+        double[] pointCx;
+        double[] pointCy;
     }
 
     private final Context context;
@@ -171,6 +181,7 @@ final class MeterEngine {
     private boolean boostSupported;
     private boolean zoomRatioSupported;
     private boolean afContinuous;
+    private boolean shadingMapSupported;
     private long minFrameDurationNs;
 
     // Metering loop state.
@@ -380,6 +391,8 @@ final class MeterEngine {
         zoomRatioSupported = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null;
 
         int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        shadingMapSupported = contains(chars.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES),
+                CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
         afContinuous = false;
         if (afModes != null) {
             for (int m : afModes) {
@@ -511,6 +524,10 @@ final class MeterEngine {
             }
             if (zoomRatioSupported) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
             if (boostSupported) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100);
+            if (MODE_RAW.equals(mode) && shadingMapSupported) {
+                b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                        CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+            }
             if (linearTonemap) {
                 float[] line = {0f, 0f, 1f, 1f};
                 b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE);
@@ -551,6 +568,9 @@ final class MeterEngine {
             Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
             if (boost != null && boost > 0) meta.boost = boost;
             meta.aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+            if (MODE_RAW.equals(mode)) {
+                meta.shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
+            }
             if (MODE_RAW.equals(mode)) {
                 float[] black = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
                 if (black != null && black.length == 4) meta.black = greenBlack(toDouble(black));
@@ -607,10 +627,14 @@ final class MeterEngine {
             FrameStat stat = new FrameStat();
             stat.pointMeans = new double[pts.length];
             stat.pointSaturated = new double[pts.length];
+            stat.pointCx = new double[pts.length];
+            stat.pointCy = new double[pts.length];
             for (int i = 0; i < pts.length; i++) {
                 FrameStat one = stat(image, mapRegion(pts[i], sensorOrientation, w, h), 1, 1, false);
                 if (one == null) return null;
                 stat.pointMeans[i] = one.mean;
+                stat.pointCx[i] = (one.area[0] + one.area[2]) / 2;
+                stat.pointCy[i] = (one.area[1] + one.area[3]) / 2;
                 stat.pointSaturated[i] = one.saturatedFraction;
             }
             return stat;
@@ -625,8 +649,52 @@ final class MeterEngine {
     }
 
     private FrameStat stat(Image image, Rect rect, int cols, int rows, boolean histogram) {
-        return MODE_RAW.equals(mode) ? rawStat(image, rect, cols, rows, histogram)
+        FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect, cols, rows, histogram)
                 : yuvStat(image, rect, cols, rows, histogram);
+        if (stat != null) {
+            double w = image.getWidth();
+            double h = image.getHeight();
+            stat.area = new double[]{rect.left / w, rect.top / h, rect.right / w, rect.bottom / h};
+        }
+        return stat;
+    }
+
+    /**
+     * Vignetting gain of the green channel at a normalized sensor position, from the lens shading map that the
+     * phone's own processing would apply. RAW is not shading-corrected, so without this the frame edges read dark.
+     */
+    static double greenShadingGain(LensShadingMap map, double x, double y) {
+        if (map == null) return 1.0;
+        int cols = map.getColumnCount();
+        int rows = map.getRowCount();
+        if (cols < 2 || rows < 2) return 1.0;
+        double fx = ExposureMath.clamp(x, 0, 1) * (cols - 1);
+        double fy = ExposureMath.clamp(y, 0, 1) * (rows - 1);
+        int x0 = (int) Math.floor(fx);
+        int y0 = (int) Math.floor(fy);
+        int x1 = Math.min(x0 + 1, cols - 1);
+        int y1 = Math.min(y0 + 1, rows - 1);
+        double tx = fx - x0;
+        double ty = fy - y0;
+        double g00 = green(map, x0, y0);
+        double g10 = green(map, x1, y0);
+        double g01 = green(map, x0, y1);
+        double g11 = green(map, x1, y1);
+        double gain = (g00 * (1 - tx) + g10 * tx) * (1 - ty) + (g01 * (1 - tx) + g11 * tx) * ty;
+        return gain > 0 && !Double.isInfinite(gain) ? gain : 1.0;
+    }
+
+    private static double green(LensShadingMap map, int col, int row) {
+        return (map.getGainFactor(android.hardware.camera2.params.RggbChannelVector.GREEN_EVEN, col, row)
+                + map.getGainFactor(android.hardware.camera2.params.RggbChannelVector.GREEN_ODD, col, row)) / 2.0;
+    }
+
+    /** Shading gain for zone (col, row) of a grid laid over [area]. */
+    private static double zoneGain(LensShadingMap map, double[] area, int col, int row, int cols, int rows) {
+        if (map == null || area == null) return 1.0;
+        double x = area[0] + (col + 0.5) / cols * (area[2] - area[0]);
+        double y = area[1] + (row + 0.5) / rows * (area[3] - area[1]);
+        return greenShadingGain(map, x, y);
     }
 
     private static <V> void put(LinkedHashMap<Long, V> m, long key, V value) {
@@ -806,11 +874,15 @@ final class MeterEngine {
             processPoints(meta, stat, black, scale, effectiveIso);
             return;
         }
-        double signal = (stat.mean - black) / scale;
+        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
+        double signal = (stat.mean - black) / scale * zoneGain(shading, stat.area, 0, 0, 1, 1);
         boolean highlightClipped = false;
         if (stat.zoneMeans != null && !calibrating) {
             double[] zones = new double[stat.zoneMeans.length];
-            for (int i = 0; i < zones.length; i++) zones[i] = (stat.zoneMeans[i] - black) / scale;
+            for (int i = 0; i < zones.length; i++) {
+                zones[i] = (stat.zoneMeans[i] - black) / scale * zoneGain(shading, stat.area,
+                        i % stat.zoneCols, i / stat.zoneCols, stat.zoneCols, stat.zoneRows);
+            }
             double m = Double.NaN;
             switch (meteringMode) {
                 case METER_AVERAGE:
@@ -864,6 +936,7 @@ final class MeterEngine {
         reading.phoneSeconds = meta.seconds;
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
+        reading.shadingCorrected = shading != null;
 
         if (saturated) {
             reading.saturated = true;
@@ -901,6 +974,7 @@ final class MeterEngine {
     private int pointEmaCount;
 
     private void processPoints(FrameMeta meta, FrameStat stat, double black, double scale, double effectiveIso) {
+        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
         double ref = reference;
         if (!(ref > 0)) return;
         double[] signals;
@@ -911,13 +985,17 @@ final class MeterEngine {
             if (stat.pointMeans == null) return;
             signals = new double[stat.pointMeans.length];
             for (int i = 0; i < signals.length; i++) {
-                signals[i] = (stat.pointMeans[i] - black) / scale;
+                signals[i] = (stat.pointMeans[i] - black) / scale
+                        * (shading != null ? greenShadingGain(shading, stat.pointCx[i], stat.pointCy[i]) : 1.0);
                 if (stat.pointSaturated[i] > 0.02) clipped = true;
             }
         } else {
             if (stat.zoneMeans == null) return;
             double[] zones = new double[stat.zoneMeans.length];
-            for (int i = 0; i < zones.length; i++) zones[i] = (stat.zoneMeans[i] - black) / scale;
+            for (int i = 0; i < zones.length; i++) {
+                zones[i] = (stat.zoneMeans[i] - black) / scale * zoneGain(shading, stat.area,
+                        i % stat.zoneCols, i / stat.zoneCols, stat.zoneCols, stat.zoneRows);
+            }
             int[] picks = ExposureMath.autoZonePicks(zones);
             if (picks == null) return;
             signals = new double[picks.length];
@@ -954,6 +1032,7 @@ final class MeterEngine {
         reading.phoneSeconds = meta.seconds;
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
+        reading.shadingCorrected = shading != null;
         reading.signal = sMax;
         reading.pointX = px;
         reading.pointY = py;

@@ -501,6 +501,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 diag.append(String.format(Locale.US, "\n手机曝光 %s s · ISO %d · 信号 %.4f / 基准 %.4f",
                         exactSeconds(lastReading.phoneSeconds), lastReading.phoneIso, lastReading.signal,
                         lastReading.reference));
+                if ("RAW".equals(engineLabel)) {
+                    diag.append(lastReading.shadingCorrected ? " · 暗角已校正" : " · 无暗角数据");
+                }
             }
             if (fineSixths != 0) {
                 diag.append(String.format(Locale.US, "\n微调 %+.2f 档", fineSixths / 6.0));
