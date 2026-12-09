@@ -959,6 +959,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     @Override
     public void onReading(MeterEngine.Reading reading) {
         lastReading = reading;
+        if (!reading.saturated) setPreviewGain(reading.previewUnderStops);
         if (zoneDiag) {
             double[] z = reading.zoneEv;
             if (z != null) {
@@ -1181,6 +1182,25 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private double liveEv() {
         if (lastReading == null || Double.isNaN(lastReading.ev100)) return Double.NaN;
         return lastReading.ev100 + fineSixths / 6.0;
+    }
+
+    private float previewGain = 1f;
+
+    /**
+     * Brightens the preview by [stops] (the phone exposure is held under mid-grey to keep lamps and windows from
+     * clipping, which left the preview too dark to frame). Display only: the reading is unaffected.
+     */
+    private void setPreviewGain(double stops) {
+        if (textureView == null) return;
+        // The preview is gamma encoded, so a linear gain of 2^stops is about 2^(stops / 2.2) on its values.
+        float g = (float) Math.pow(2, stops / 2.2);
+        if (Math.abs(g / previewGain - 1) < 0.06f) return;
+        previewGain = g;
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+        cm.setScale(g, g, g, 1);
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+        textureView.setLayerPaint(paint);
     }
 
     /** Set when Measure is pressed while the reading is still settling; the next stable reading is taken. */

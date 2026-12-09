@@ -110,6 +110,11 @@ final class MeterEngine {
          * (fine offset not applied). Null unless switched on.
          */
         double[] zoneEv;
+        /**
+         * Stops by which the phone exposure sits under mid-grey on purpose (to keep highlights linear, or at the
+         * longest exposure in the dark), for brightening the preview; 0 when it does not.
+         */
+        double previewUnderStops;
         boolean stable;
         boolean saturated;
         boolean belowRange;
@@ -1558,6 +1563,7 @@ final class MeterEngine {
         reading.stable = emaCount >= 4 && trusted && nearTarget;
         // In green units with vignetting taken out, like the histogram's samples (the colour factor is not).
         histogramRef = s / Math.pow(2, lastColourStops);
+        reading.previewUnderStops = ExposureMath.clamp(ExposureMath.log2(ref / s), 0, 4);
         publish(reading, false);
     }
 
