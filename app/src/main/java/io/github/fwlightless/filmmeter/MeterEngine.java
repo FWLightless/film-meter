@@ -1,0 +1,852 @@
+package io.github.fwlightless.filmmeter;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.BlackLevelPattern;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.camera2.params.TonemapCurve;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.Range;
+import android.util.Size;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
+
+/**
+ * Camera2 metering with auto-exposure switched off.
+ *
+ * The phone never decides the exposure. The engine picks a known sensor exposure (shutter + gain), measures how
+ * bright the metered area came out in the RAW data (or linear YUV as a fallback), and computes the scene EV from
+ * that: EV = EV(exposure) + log2(signal / reference). The vendor's auto-exposure tuning, including any low-light
+ * brightening, is never consulted. The exposure is steered so the metered area stays near the reference, where the
+ * reading is most precise.
+ */
+final class MeterEngine {
+    private static final String TAG = "FilmMeter";
+
+    static final String MODE_RAW = "RAW";
+    static final String MODE_YUV = "YUV";
+
+    /** Longest phone exposure used while metering, to keep the preview usable. */
+    private static final double MAX_METER_SECONDS = 0.5;
+    /** Gain ceiling: beyond this most sensors only add digital gain and noise. */
+    private static final int ISO_CAP = 6400;
+    private static final long RAW_WATCHDOG_MS = 3000;
+
+    interface Listener {
+        void onEngineReady(String cameraId, String engineKey, String label, double aperture);
+
+        void onReading(Reading reading);
+
+        void onCalibrationDone(boolean ok, double reference, double aeEv100, String message);
+
+        void onEngineError(String message);
+    }
+
+    static final class Reading {
+        /** Scene EV100 with the current reference (fine offset not applied). NaN when unknown. */
+        double ev100 = Double.NaN;
+        boolean stable;
+        boolean saturated;
+        boolean belowRange;
+        double signal;
+        double reference;
+        double phoneSeconds;
+        int phoneIso;
+        String label = "";
+    }
+
+    private static final class FrameMeta {
+        double seconds;
+        int iso;
+        int boost = 100;
+        double black = Double.NaN;
+        double white = Double.NaN;
+        Integer aeState;
+    }
+
+    private static final class FrameStat {
+        double mean;
+        double saturatedFraction;
+    }
+
+    private final Context context;
+    private final Listener listener;
+    private final CameraManager manager;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private HandlerThread thread;
+    private Handler handler;
+    private Executor executor;
+
+    // Configuration, read on the camera thread.
+    private volatile RectF displayRegion = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
+    private volatile double flickerHalfPeriod = 1.0 / 120;
+    private volatile double reference = Double.NaN;
+
+    // Camera state (camera thread only).
+    private String cameraId;
+    private CameraCharacteristics chars;
+    private CameraDevice device;
+    private CameraCaptureSession session;
+    private SurfaceTexture surfaceTexture;
+    private Surface previewSurface;
+    private ImageReader reader;
+    private Size previewSize;
+    private Size readerSize;
+    private String mode;
+    private boolean linearTonemap;
+    private boolean closed;
+
+    private double aperture = 1.8;
+    private int isoMin = 100;
+    private int isoMax = 3200;
+    private double tMin = 1e-4;
+    private double tMax = MAX_METER_SECONDS;
+    private int sensorOrientation = 90;
+    private int cfa = -1;
+    private double staticWhite = 1023;
+    private double[] staticBlack = {64, 64, 64, 64};
+    private boolean boostSupported;
+    private boolean zoomRatioSupported;
+    private boolean afContinuous;
+    private long minFrameDurationNs;
+
+    // Metering loop state.
+    private double requestedH = Double.NaN;
+    private final LinkedHashMap<Long, FrameMeta> pendingMeta = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, FrameStat> pendingStat = new LinkedHashMap<>();
+    private int joinedFrames;
+    private double ema = Double.NaN;
+    private int emaCount;
+    private long lastPublishMs;
+
+    // Auto-exposure calibration.
+    private boolean calibrating;
+    private long calibrationStartMs;
+    private final List<double[]> calibrationSamples = new ArrayList<>();
+    private static final RectF CALIBRATION_REGION = new RectF(0.3f, 0.3f, 0.7f, 0.7f);
+
+    MeterEngine(Context context, Listener listener) {
+        this.context = context.getApplicationContext();
+        this.listener = listener;
+        this.manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Public API (main thread)
+
+    static List<String> backCameras(Context context) {
+        CameraManager m = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        List<String> ids = new ArrayList<>();
+        try {
+            for (String id : m.getCameraIdList()) {
+                CameraCharacteristics c = m.getCameraCharacteristics(id);
+                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                if (!hasCapability(c, CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) continue;
+                ids.add(id);
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "listing cameras failed", e);
+        }
+        return ids;
+    }
+
+    void open(String id, SurfaceTexture texture) {
+        thread = new HandlerThread("meter-camera");
+        thread.start();
+        handler = new Handler(thread.getLooper());
+        executor = handler::post;
+        handler.post(() -> openOnThread(id, texture));
+    }
+
+    void close() {
+        if (handler == null) return;
+        Handler h = handler;
+        HandlerThread t = thread;
+        h.post(() -> {
+            closed = true;
+            releaseSession();
+            if (device != null) {
+                device.close();
+                device = null;
+            }
+            if (previewSurface != null) {
+                previewSurface.release();
+                previewSurface = null;
+            }
+            t.quitSafely();
+        });
+        handler = null;
+        thread = null;
+    }
+
+    void setRegion(RectF region) {
+        displayRegion = new RectF(region);
+        Handler h = handler;
+        if (h != null) h.post(this::resetAverage);
+    }
+
+    void setFlickerHalfPeriod(double seconds) {
+        flickerHalfPeriod = seconds;
+        Handler h = handler;
+        if (h != null) h.post(this::applyRequest);
+    }
+
+    void setReference(double newReference) {
+        Handler h = handler;
+        if (h == null) {
+            reference = newReference;
+            return;
+        }
+        h.post(() -> {
+            double old = reference;
+            reference = newReference;
+            if (!Double.isNaN(ema) && old > 0 && newReference > 0) {
+                ema += ExposureMath.log2(old / newReference);
+            }
+        });
+    }
+
+    void startAutoExposureCalibration() {
+        Handler h = handler;
+        if (h == null) return;
+        h.post(() -> {
+            if (session == null) {
+                postCalibration(false, Double.NaN, Double.NaN, "相机还没准备好");
+                return;
+            }
+            calibrating = true;
+            calibrationStartMs = SystemClock.elapsedRealtime();
+            calibrationSamples.clear();
+            applyRequest();
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Opening and configuring (camera thread)
+
+    @SuppressLint("MissingPermission")
+    private void openOnThread(String id, SurfaceTexture texture) {
+        cameraId = id;
+        surfaceTexture = texture;
+        try {
+            chars = manager.getCameraCharacteristics(id);
+            readCharacteristics();
+            manager.openCamera(id, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice camera) {
+                    if (closed) {
+                        camera.close();
+                        return;
+                    }
+                    device = camera;
+                    boolean raw = hasCapability(chars, CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+                            && largest43(map().getOutputSizes(ImageFormat.RAW_SENSOR), Integer.MAX_VALUE) != null;
+                    configure(raw ? MODE_RAW : MODE_YUV);
+                }
+
+                @Override
+                public void onDisconnected(CameraDevice camera) {
+                    camera.close();
+                    device = null;
+                    postError("相机被其他应用占用或已断开");
+                }
+
+                @Override
+                public void onError(CameraDevice camera, int error) {
+                    camera.close();
+                    device = null;
+                    postError("无法打开相机（错误 " + error + "）");
+                }
+            }, handler);
+        } catch (CameraAccessException | RuntimeException e) {
+            postError("无法打开相机：" + e.getMessage());
+        }
+    }
+
+    private StreamConfigurationMap map() {
+        return chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+    }
+
+    private void readCharacteristics() {
+        float[] apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+        if (apertures != null && apertures.length > 0 && apertures[0] > 0) aperture = apertures[0];
+
+        Range<Integer> isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        if (isoRange != null) {
+            isoMin = isoRange.getLower();
+            isoMax = Math.min(isoRange.getUpper(), ISO_CAP);
+            if (isoMax < isoMin) isoMax = isoMin;
+        }
+        Range<Long> expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        if (expRange != null) {
+            tMin = expRange.getLower() / 1e9;
+            tMax = Math.min(expRange.getUpper() / 1e9, MAX_METER_SECONDS);
+        }
+        Integer orientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        if (orientation != null) sensorOrientation = orientation;
+
+        Integer arrangement = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+        cfa = arrangement != null ? arrangement : -1;
+        Integer white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        if (white != null && white > 0) staticWhite = white;
+        BlackLevelPattern pattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+        if (pattern != null) {
+            staticBlack = new double[]{
+                    pattern.getOffsetForIndex(0, 0), pattern.getOffsetForIndex(1, 0),
+                    pattern.getOffsetForIndex(0, 1), pattern.getOffsetForIndex(1, 1)};
+        }
+
+        Range<Integer> boostRange = chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE);
+        boostSupported = boostRange != null && boostRange.contains(100);
+        zoomRatioSupported = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null;
+
+        int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        afContinuous = false;
+        if (afModes != null) {
+            for (int m : afModes) {
+                if (m == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) afContinuous = true;
+            }
+        }
+    }
+
+    private void configure(String newMode) {
+        if (device == null || closed) return;
+        mode = newMode;
+        releaseSession();
+        try {
+            StreamConfigurationMap m = map();
+            previewSize = largest43(m.getOutputSizes(SurfaceTexture.class), 1920);
+            if (previewSize == null) previewSize = m.getOutputSizes(SurfaceTexture.class)[0];
+            int format = MODE_RAW.equals(mode) ? ImageFormat.RAW_SENSOR : ImageFormat.YUV_420_888;
+            readerSize = MODE_RAW.equals(mode)
+                    ? largest43(m.getOutputSizes(format), Integer.MAX_VALUE)
+                    : largest43(m.getOutputSizes(format), 1280);
+            if (readerSize == null) readerSize = m.getOutputSizes(format)[0];
+
+            minFrameDurationNs = Math.max(
+                    m.getOutputMinFrameDuration(SurfaceTexture.class, previewSize),
+                    m.getOutputMinFrameDuration(format, readerSize));
+
+            linearTonemap = MODE_YUV.equals(mode)
+                    && hasCapability(chars, CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)
+                    && contains(chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
+                    CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE);
+
+            surfaceTexture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+            if (previewSurface == null) previewSurface = new Surface(surfaceTexture);
+            reader = ImageReader.newInstance(readerSize.getWidth(), readerSize.getHeight(), format, 3);
+            reader.setOnImageAvailableListener(this::onImageAvailable, handler);
+
+            List<OutputConfiguration> outputs = Arrays.asList(
+                    new OutputConfiguration(previewSurface), new OutputConfiguration(reader.getSurface()));
+            final String configuredMode = mode;
+            SessionConfiguration config = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs,
+                    executor, new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession s) {
+                    if (closed || !configuredMode.equals(mode)) {
+                        s.close();
+                        return;
+                    }
+                    session = s;
+                    joinedFrames = 0;
+                    resetAverage();
+                    if (Double.isNaN(requestedH)) requestedH = ExposureMath.iso100Seconds(aperture, 7);
+                    applyRequest();
+                    postReady();
+                    if (MODE_RAW.equals(configuredMode)) {
+                        handler.postDelayed(() -> {
+                            if (!closed && MODE_RAW.equals(mode) && session == s && joinedFrames == 0) {
+                                Log.w(TAG, "no RAW frames, falling back to YUV");
+                                configure(MODE_YUV);
+                            }
+                        }, RAW_WATCHDOG_MS);
+                    }
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession s) {
+                    if (MODE_RAW.equals(configuredMode)) {
+                        configure(MODE_YUV);
+                    } else {
+                        postError("相机配置失败");
+                    }
+                }
+            });
+            device.createCaptureSession(config);
+        } catch (CameraAccessException | RuntimeException e) {
+            if (MODE_RAW.equals(mode)) {
+                Log.w(TAG, "RAW configuration failed", e);
+                configure(MODE_YUV);
+            } else {
+                postError("相机配置失败：" + e.getMessage());
+            }
+        }
+    }
+
+    private void releaseSession() {
+        if (session != null) {
+            try {
+                session.stopRepeating();
+            } catch (CameraAccessException | RuntimeException ignored) {
+            }
+            session.close();
+            session = null;
+        }
+        if (reader != null) {
+            reader.close();
+            reader = null;
+        }
+        pendingMeta.clear();
+        pendingStat.clear();
+    }
+
+    private String engineKey() {
+        return cameraId + "_" + mode + (linearTonemap ? "L" : "");
+    }
+
+    private String engineLabel() {
+        if (MODE_RAW.equals(mode)) return "RAW";
+        return linearTonemap ? "YUV 线性" : "YUV";
+    }
+
+    /** A sensible starting reference before the user calibrates. */
+    static double defaultReference(String engineKey) {
+        if (engineKey.endsWith(MODE_RAW)) return 0.125;
+        if (engineKey.endsWith("L")) return 0.18;
+        return 0.46;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Requests
+
+    private void applyRequest() {
+        if (session == null || device == null || closed) return;
+        try {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            b.addTarget(previewSurface);
+            b.addTarget(reader.getSurface());
+            b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+            if (afContinuous) {
+                b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            }
+            if (zoomRatioSupported) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+            if (boostSupported) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100);
+            if (linearTonemap) {
+                float[] line = {0f, 0f, 1f, 1f};
+                b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE);
+                b.set(CaptureRequest.TONEMAP_CURVE, new TonemapCurve(line, line, line));
+            }
+            if (calibrating) {
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
+                b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO);
+            } else {
+                double minH = tMin * isoMin / 100.0;
+                double maxH = tMax * isoMax / 100.0;
+                requestedH = ExposureMath.clamp(requestedH, minH, maxH);
+                ExposureMath.Setting s = ExposureMath.choose(requestedH, isoMin, isoMax, tMin, tMax,
+                        flickerHalfPeriod);
+                long exposureNs = Math.round(s.seconds * 1e9);
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, s.iso);
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION,
+                        Math.max(Math.max(exposureNs, minFrameDurationNs), 33_333_333L));
+            }
+            session.setRepeatingRequest(b.build(), captureCallback, handler);
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "request failed", e);
+        }
+    }
+
+    private final CameraCaptureSession.CaptureCallback captureCallback = new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request, TotalCaptureResult result) {
+            Long ts = result.get(CaptureResult.SENSOR_TIMESTAMP);
+            Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+            if (ts == null || exposure == null || iso == null || exposure <= 0 || iso <= 0) return;
+            FrameMeta meta = new FrameMeta();
+            meta.seconds = exposure / 1e9;
+            meta.iso = iso;
+            Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
+            if (boost != null && boost > 0) meta.boost = boost;
+            meta.aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+            if (MODE_RAW.equals(mode)) {
+                float[] black = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+                if (black != null && black.length == 4) meta.black = greenBlack(toDouble(black));
+                Integer white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
+                if (white != null && white > 0) meta.white = white;
+            }
+            FrameStat stat = pendingStat.remove(ts);
+            if (stat != null) {
+                process(meta, stat);
+            } else {
+                put(pendingMeta, ts, meta);
+            }
+        }
+    };
+
+    private void onImageAvailable(ImageReader r) {
+        Image image;
+        try {
+            image = r.acquireLatestImage();
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (image == null) return;
+        try {
+            long ts = image.getTimestamp();
+            RectF region = calibrating ? CALIBRATION_REGION : displayRegion;
+            Rect rect = mapRegion(region, sensorOrientation, image.getWidth(), image.getHeight());
+            FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect) : yuvStat(image, rect);
+            if (stat == null) return;
+            FrameMeta meta = pendingMeta.remove(ts);
+            if (meta != null) {
+                process(meta, stat);
+            } else {
+                put(pendingStat, ts, stat);
+            }
+        } finally {
+            image.close();
+        }
+    }
+
+    private static <V> void put(LinkedHashMap<Long, V> m, long key, V value) {
+        m.put(key, value);
+        while (m.size() > 16) {
+            Iterator<Map.Entry<Long, V>> it = m.entrySet().iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Measurement
+
+    /** Mean green photosite value inside [rect], and the fraction of samples near the white level. */
+    private FrameStat rawStat(Image image, Rect rect) {
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
+        int rowStride = plane.getRowStride();
+        int pixelStride = plane.getPixelStride();
+        int[][] offsets = greenOffsets();
+        int step = samplingStep(rect, 2);
+        double saturation = staticWhite * 0.97;
+        long sum = 0;
+        int count = 0;
+        int saturated = 0;
+        int limit = buf.limit();
+        for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
+            for (int x = rect.left & ~1; x < rect.right - 1; x += step) {
+                for (int[] o : offsets) {
+                    int index = (y + o[1]) * rowStride + (x + o[0]) * pixelStride;
+                    if (index < 0 || index + 1 >= limit) continue;
+                    int v = buf.getShort(index) & 0xFFFF;
+                    sum += v;
+                    count++;
+                    if (v >= saturation) saturated++;
+                }
+            }
+        }
+        if (count == 0) return null;
+        FrameStat stat = new FrameStat();
+        stat.mean = (double) sum / count;
+        stat.saturatedFraction = (double) saturated / count;
+        return stat;
+    }
+
+    private FrameStat yuvStat(Image image, Rect rect) {
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer();
+        int rowStride = plane.getRowStride();
+        int pixelStride = plane.getPixelStride();
+        int step = samplingStep(rect, 1);
+        long sum = 0;
+        int count = 0;
+        int saturated = 0;
+        int limit = buf.limit();
+        for (int y = rect.top; y < rect.bottom; y += step) {
+            for (int x = rect.left; x < rect.right; x += step) {
+                int index = y * rowStride + x * pixelStride;
+                if (index < 0 || index >= limit) continue;
+                int v = buf.get(index) & 0xFF;
+                sum += v;
+                count++;
+                if (v >= 250) saturated++;
+            }
+        }
+        if (count == 0) return null;
+        FrameStat stat = new FrameStat();
+        stat.mean = (double) sum / count;
+        stat.saturatedFraction = (double) saturated / count;
+        return stat;
+    }
+
+    private static int samplingStep(Rect rect, int multiple) {
+        double area = (double) rect.width() * rect.height();
+        int step = (int) Math.max(1, Math.round(Math.sqrt(area / 40000.0)));
+        if (multiple == 2) {
+            step = Math.max(2, step + (step & 1));
+        }
+        return step;
+    }
+
+    /** Green photosite offsets inside a 2x2 cell, from the colour filter arrangement. */
+    private int[][] greenOffsets() {
+        switch (cfa) {
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB:
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR:
+                return new int[][]{{1, 0}, {0, 1}};
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG:
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG:
+                return new int[][]{{0, 0}, {1, 1}};
+            default:
+                return new int[][]{{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+        }
+    }
+
+    /** Average black level of the green channel; [black] is in row-major order of the 2x2 cell. */
+    private double greenBlack(double[] black) {
+        int[][] offsets = greenOffsets();
+        double sum = 0;
+        for (int[] o : offsets) sum += black[o[1] * 2 + o[0]];
+        return sum / offsets.length;
+    }
+
+    private static double[] toDouble(float[] v) {
+        double[] d = new double[v.length];
+        for (int i = 0; i < v.length; i++) d[i] = v[i];
+        return d;
+    }
+
+    private void process(FrameMeta meta, FrameStat stat) {
+        joinedFrames++;
+        double signal;
+        double effectiveIso;
+        if (MODE_RAW.equals(mode)) {
+            double black = !Double.isNaN(meta.black) ? meta.black : greenBlack(staticBlack);
+            double white = !Double.isNaN(meta.white) ? meta.white : staticWhite;
+            signal = (stat.mean - black) / Math.max(1.0, white - black);
+            effectiveIso = meta.iso; // RAW is captured before any post-RAW boost
+        } else {
+            signal = stat.mean / 255.0;
+            effectiveIso = meta.iso * meta.boost / 100.0;
+        }
+
+        if (calibrating) {
+            collectCalibration(meta, signal, effectiveIso, stat);
+            return;
+        }
+
+        double ref = reference;
+        if (!(ref > 0)) return;
+        double h = meta.seconds * effectiveIso / 100.0;
+        double minH = tMin * isoMin / 100.0;
+        double maxH = tMax * isoMax / 100.0;
+        boolean saturated = stat.saturatedFraction > 0.02 || signal > 0.9;
+
+        Reading reading = new Reading();
+        reading.signal = signal;
+        reading.reference = ref;
+        reading.phoneSeconds = meta.seconds;
+        reading.phoneIso = meta.iso;
+        reading.label = engineLabel();
+
+        if (saturated) {
+            reading.saturated = true;
+            reading.ev100 = ema;
+            steer(Math.max(minH, h / 8));
+            publish(reading, true);
+            return;
+        }
+
+        double s = Math.max(signal, 1e-5);
+        double ev = ExposureMath.sceneEv100(aperture, meta.seconds, effectiveIso, s, ref);
+        boolean atMax = h >= maxH * 0.9;
+        boolean trusted = s >= ref / 16 && s <= 0.8;
+        boolean belowRange = atMax && s < ref / 16;
+
+        steer(ExposureMath.clamp(h * ref / s, minH, maxH));
+
+        if (trusted || belowRange) {
+            if (Double.isNaN(ema) || Math.abs(ev - ema) > 0.7) {
+                ema = ev;
+                emaCount = 1;
+            } else {
+                ema += 0.25 * (ev - ema);
+                emaCount++;
+            }
+        }
+        reading.ev100 = ema;
+        reading.belowRange = belowRange;
+        reading.stable = emaCount >= 4 && trusted && Math.abs(ExposureMath.log2(s / ref)) < 1.5;
+        publish(reading, false);
+    }
+
+    /** Moves the phone exposure towards [desiredH] when it is more than about a third of a stop away. */
+    private void steer(double desiredH) {
+        if (Double.isNaN(requestedH) || Math.abs(ExposureMath.log2(desiredH / requestedH)) > 0.4) {
+            requestedH = desiredH;
+            applyRequest();
+        }
+    }
+
+    private void resetAverage() {
+        ema = Double.NaN;
+        emaCount = 0;
+    }
+
+    private void publish(Reading reading, boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        if (!force && now - lastPublishMs < 80) return;
+        lastPublishMs = now;
+        mainHandler.post(() -> listener.onReading(reading));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Daylight calibration against the phone's own auto-exposure
+
+    private void collectCalibration(FrameMeta meta, double signal, double effectiveIso, FrameStat stat) {
+        long elapsed = SystemClock.elapsedRealtime() - calibrationStartMs;
+        boolean converged = meta.aeState != null
+                && (meta.aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                || meta.aeState == CaptureResult.CONTROL_AE_STATE_LOCKED);
+        if (elapsed > 1200 && converged && stat.saturatedFraction < 0.02 && signal > 0) {
+            calibrationSamples.add(new double[]{
+                    signal, ExposureMath.exposureEv100(aperture, meta.seconds, effectiveIso)});
+        }
+        if (calibrationSamples.size() >= 15 || elapsed > 8000) {
+            calibrating = false;
+            if (calibrationSamples.size() < 5) {
+                applyRequest();
+                postCalibration(false, Double.NaN, Double.NaN, "系统自动曝光没有收敛，请对准均匀、明亮的区域重试");
+                return;
+            }
+            double[] signals = new double[calibrationSamples.size()];
+            double[] evs = new double[calibrationSamples.size()];
+            for (int i = 0; i < signals.length; i++) {
+                signals[i] = calibrationSamples.get(i)[0];
+                evs[i] = calibrationSamples.get(i)[1];
+            }
+            double ref = median(signals);
+            double aeEv = median(evs);
+            // Keep the loop near the same exposure so the next reading arrives quickly.
+            requestedH = ExposureMath.iso100Seconds(aperture, aeEv);
+            reference = ref;
+            resetAverage();
+            applyRequest();
+            postCalibration(true, ref, aeEv, null);
+        }
+    }
+
+    private static double median(double[] v) {
+        double[] c = v.clone();
+        Arrays.sort(c);
+        int n = c.length;
+        return n % 2 == 1 ? c[n / 2] : (c[n / 2 - 1] + c[n / 2]) / 2.0;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Helpers
+
+    /**
+     * Maps a rectangle in normalized display coordinates (portrait, as shown) to pixels of a sensor-oriented
+     * buffer that the display shows rotated clockwise by [orientation] degrees.
+     */
+    static Rect mapRegion(RectF d, int orientation, int width, int height) {
+        float[] a = corner(d.left, d.top, orientation);
+        float[] b = corner(d.right, d.bottom, orientation);
+        int left = Math.round(Math.min(a[0], b[0]) * width);
+        int right = Math.round(Math.max(a[0], b[0]) * width);
+        int top = Math.round(Math.min(a[1], b[1]) * height);
+        int bottom = Math.round(Math.max(a[1], b[1]) * height);
+        Rect r = new Rect(left, top, right, bottom);
+        if (!r.intersect(0, 0, width, height) || r.width() < 2 || r.height() < 2) {
+            return new Rect(0, 0, width, height);
+        }
+        return r;
+    }
+
+    private static float[] corner(float u, float v, int orientation) {
+        switch (((orientation % 360) + 360) % 360) {
+            case 90:
+                return new float[]{v, 1f - u};
+            case 180:
+                return new float[]{1f - u, 1f - v};
+            case 270:
+                return new float[]{1f - v, u};
+            default:
+                return new float[]{u, v};
+        }
+    }
+
+    private static Size largest43(Size[] sizes, int maxWidth) {
+        if (sizes == null) return null;
+        List<Size> candidates = new ArrayList<>();
+        for (Size s : sizes) {
+            if (s.getWidth() <= maxWidth && s.getWidth() * 3 == s.getHeight() * 4) candidates.add(s);
+        }
+        if (candidates.isEmpty()) return null;
+        return Collections.max(candidates, (x, y) ->
+                Long.compare((long) x.getWidth() * x.getHeight(), (long) y.getWidth() * y.getHeight()));
+    }
+
+    private static boolean hasCapability(CameraCharacteristics c, int capability) {
+        return contains(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES), capability);
+    }
+
+    private static boolean contains(int[] values, int value) {
+        if (values == null) return false;
+        for (int v : values) if (v == value) return true;
+        return false;
+    }
+
+    private void postReady() {
+        final String id = cameraId;
+        final String key = engineKey();
+        final String label = engineLabel();
+        final double n = aperture;
+        mainHandler.post(() -> listener.onEngineReady(id, key, label, n));
+    }
+
+    private void postError(String message) {
+        mainHandler.post(() -> listener.onEngineError(message));
+    }
+
+    private void postCalibration(boolean ok, double ref, double aeEv, String message) {
+        mainHandler.post(() -> listener.onCalibrationDone(ok, ref, aeEv, message));
+    }
+}

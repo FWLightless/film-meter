@@ -1,0 +1,122 @@
+package io.github.fwlightless.filmmeter;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class ExposureMathTest {
+    private static final double EPS = 1e-6;
+
+    @Test
+    public void sunny16IsEv15() {
+        // f/16, 1/100 at ISO 100 is about EV 14.6; f/16, 1/128 is exactly EV 15.
+        assertEquals(15.0, ExposureMath.exposureEv100(16, 1.0 / 128, 100), EPS);
+    }
+
+    @Test
+    public void userReferenceScene() {
+        // The user's reference: ISO 1600, f/1.8, 1/250 is correct, i.e. EV(ISO1600) 9.66, EV100 5.66.
+        double ev100 = ExposureMath.exposureEv100(1.8, 1.0 / 250, 1600);
+        assertEquals(5.66, ev100, 0.01);
+        // Same scene at f/1.4, ISO 1600 should give about 1/400.
+        double t = ExposureMath.shutterFor(ev100, 1600, 1.4, 0);
+        assertEquals("1/400", ExposureMath.shutterName(t));
+        // Phone auto exposure chose 1/100 there: 1.32 stops slower.
+        double aeEv100 = ExposureMath.exposureEv100(1.8, 1.0 / 100, 1600);
+        assertEquals(1.32, ev100 - aeEv100, 0.01);
+    }
+
+    @Test
+    public void signalAtReferenceGivesExposureEv() {
+        double ev = ExposureMath.sceneEv100(1.8, 0.05, 1600, 0.125, 0.125);
+        assertEquals(ExposureMath.exposureEv100(1.8, 0.05, 1600), ev, EPS);
+        // Twice the reference signal means the scene is one stop brighter.
+        assertEquals(ev + 1, ExposureMath.sceneEv100(1.8, 0.05, 1600, 0.25, 0.125), EPS);
+    }
+
+    @Test
+    public void compensationGivesMoreExposure() {
+        double base = ExposureMath.shutterFor(8, 100, 2.8, 0);
+        assertEquals(base * 2, ExposureMath.shutterFor(8, 100, 2.8, 1), 1e-9);
+        assertEquals(2.8, ExposureMath.apertureFor(8, 100, base, 0), 1e-9);
+    }
+
+    @Test
+    public void recalibrationMakesReadingMatch() {
+        double ref = 0.125;
+        double s = 0.2;
+        double current = ExposureMath.sceneEv100(1.8, 0.05, 800, s, ref);
+        double truth = current + 1.3;
+        double newRef = ExposureMath.recalibratedReference(ref, current, truth);
+        assertEquals(truth, ExposureMath.sceneEv100(1.8, 0.05, 800, s, newRef), EPS);
+    }
+
+    @Test
+    public void ladderUsesBaseShutterInMidRange() {
+        double h = 0.05 * 800 / 100.0;
+        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.05, s.seconds, EPS);
+        assertEquals(800, s.iso);
+    }
+
+    @Test
+    public void ladderExtendsShutterWhenDark() {
+        double h = 0.25 * 6400 / 100.0;
+        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(6400, s.iso);
+        assertEquals(0.25, s.seconds, 1e-9);
+        // Beyond the cap the shutter stops at tMax.
+        ExposureMath.Setting capped = ExposureMath.choose(h * 10, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.5, capped.seconds, EPS);
+    }
+
+    @Test
+    public void ladderSnapsToFlickerWhenBright() {
+        // Wants 0.03 s at ISO 100: snapped down to 3/120 = 0.025 s, ISO raised to keep H.
+        double h = 0.03;
+        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.025, s.seconds, 1e-9);
+        assertEquals(120, s.iso);
+        assertEquals(h, s.h(), 0.001);
+        // Very bright: shorter than a half period, no snapping.
+        ExposureMath.Setting b = ExposureMath.choose(0.001, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.001, b.seconds, 1e-9);
+        assertEquals(100, b.iso);
+    }
+
+    @Test
+    public void namesRoundTrip() {
+        assertEquals("1/250", ExposureMath.shutterName(1.0 / 250));
+        assertEquals("1/15", ExposureMath.shutterName(1.0 / 16));
+        assertEquals("1\"", ExposureMath.shutterName(1.0));
+        assertEquals("30\"", ExposureMath.shutterName(32));
+        assertEquals("2", ExposureMath.apertureName(2.0));
+        assertEquals("1.8", ExposureMath.apertureName(1.78));
+        assertEquals("5.6", ExposureMath.apertureName(5.66));
+        assertEquals("16", ExposureMath.apertureName(16));
+        assertEquals("1/8000", ExposureMath.SHUTTER_NAMES[0]);
+        assertEquals("1\"", ExposureMath.SHUTTER_NAMES[ExposureMath.SHUTTER_ONE_SECOND]);
+        assertEquals(1.0 / 8192, ExposureMath.shutterSeconds(0), 1e-9);
+    }
+
+    @Test
+    public void fullStopHint() {
+        // 1/13 is one third slower than 1/15 at the same aperture, so open the aperture by one third.
+        int[] hint = ExposureMath.fullStopHint(ExposureMath.shutterSeconds(ExposureMath.nearestShutterIndex(1.0 / 13)));
+        assertNotNull(hint);
+        assertEquals("1/15", ExposureMath.SHUTTER_NAMES[hint[0]]);
+        assertEquals(1, hint[1]);
+        assertTrue(ExposureMath.isFullStopShutter(hint[0]));
+    }
+
+    @Test
+    public void parseShutter() {
+        assertEquals(1.0 / 250, ExposureMath.parseShutter("1/250"), EPS);
+        assertEquals(0.5, ExposureMath.parseShutter("0.5"), EPS);
+        assertEquals(2.0, ExposureMath.parseShutter("2\""), EPS);
+        assertEquals(2.0, ExposureMath.parseShutter("2s"), EPS);
+        assertTrue(Double.isNaN(ExposureMath.parseShutter("abc")));
+    }
+}
