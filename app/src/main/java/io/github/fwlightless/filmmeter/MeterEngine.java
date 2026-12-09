@@ -54,6 +54,14 @@ import java.util.concurrent.Executor;
 final class MeterEngine {
     private static final String TAG = "FilmMeter";
 
+    static final int METER_SPOT = 0;
+    static final int METER_CENTER = 1;
+    static final int METER_AVERAGE = 2;
+    static final int METER_MATRIX = 3;
+    /** Matrix zones along the sensor's long and short side (portrait: 5 columns x 7 rows). */
+    private static final int ZONES_LONG = 7;
+    private static final int ZONES_SHORT = 5;
+
     static final String MODE_RAW = "RAW";
     static final String MODE_YUV = "YUV";
 
@@ -98,6 +106,10 @@ final class MeterEngine {
     private static final class FrameStat {
         double mean;
         double saturatedFraction;
+        /** Per-zone means for matrix metering, row-major in sensor orientation; null otherwise. */
+        double[] zoneMeans;
+        int zoneCols = 1;
+        int zoneRows = 1;
     }
 
     private final Context context;
@@ -111,6 +123,7 @@ final class MeterEngine {
     // Configuration, read on the camera thread.
     private volatile RectF displayRegion = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
     private volatile double flickerHalfPeriod = 1.0 / 120;
+    private volatile int meteringMode = METER_SPOT;
     private volatile double reference = Double.NaN;
 
     // Camera state (camera thread only).
@@ -213,6 +226,12 @@ final class MeterEngine {
 
     void setRegion(RectF region) {
         displayRegion = new RectF(region);
+        Handler h = handler;
+        if (h != null) h.post(this::resetAverage);
+    }
+
+    void setMeteringMode(int mode) {
+        meteringMode = mode;
         Handler h = handler;
         if (h != null) h.post(this::resetAverage);
     }
@@ -531,7 +550,8 @@ final class MeterEngine {
             long ts = image.getTimestamp();
             RectF region = calibrating ? CALIBRATION_REGION : displayRegion;
             Rect rect = mapRegion(region, sensorOrientation, image.getWidth(), image.getHeight());
-            FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect) : yuvStat(image, rect);
+            boolean zones = !calibrating && meteringMode == METER_MATRIX;
+            FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect, zones) : yuvStat(image, rect, zones);
             if (stat == null) return;
             FrameMeta meta = pendingMeta.remove(ts);
             if (meta != null) {
@@ -557,7 +577,7 @@ final class MeterEngine {
     // Measurement
 
     /** Mean green photosite value inside [rect], and the fraction of samples near the white level. */
-    private FrameStat rawStat(Image image, Rect rect) {
+    private FrameStat rawStat(Image image, Rect rect, boolean zones) {
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
         int rowStride = plane.getRowStride();
@@ -565,37 +585,82 @@ final class MeterEngine {
         int[][] offsets = greenOffsets();
         int step = samplingStep(rect, 2);
         double saturation = staticWhite * 0.97;
-        long sum = 0;
-        int count = 0;
+        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight());
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
             for (int x = rect.left & ~1; x < rect.right - 1; x += step) {
+                int zone = grid.zoneOf(x, y);
                 for (int[] o : offsets) {
                     int index = (y + o[1]) * rowStride + (x + o[0]) * pixelStride;
                     if (index < 0 || index + 1 >= limit) continue;
                     int v = buf.getShort(index) & 0xFFFF;
-                    sum += v;
-                    count++;
+                    grid.add(zone, v);
                     if (v >= saturation) saturated++;
                 }
             }
         }
-        if (count == 0) return null;
-        FrameStat stat = new FrameStat();
-        stat.mean = (double) sum / count;
-        stat.saturatedFraction = (double) saturated / count;
-        return stat;
+        return grid.toStat(saturated);
     }
 
-    private FrameStat yuvStat(Image image, Rect rect) {
+    /** Accumulates samples into one zone, or into a matrix of zones laid over [rect]. */
+    private static final class ZoneGrid {
+        final Rect rect;
+        final int cols;
+        final int rows;
+        final long[] sums;
+        final int[] counts;
+
+        ZoneGrid(Rect rect, boolean zones, boolean landscape) {
+            this.rect = rect;
+            cols = zones ? (landscape ? ZONES_LONG : ZONES_SHORT) : 1;
+            rows = zones ? (landscape ? ZONES_SHORT : ZONES_LONG) : 1;
+            sums = new long[cols * rows];
+            counts = new int[cols * rows];
+        }
+
+        int zoneOf(int x, int y) {
+            if (cols == 1 && rows == 1) return 0;
+            int zx = Math.min(cols - 1, Math.max(0, (x - rect.left) * cols / Math.max(1, rect.width())));
+            int zy = Math.min(rows - 1, Math.max(0, (y - rect.top) * rows / Math.max(1, rect.height())));
+            return zy * cols + zx;
+        }
+
+        void add(int zone, int v) {
+            sums[zone] += v;
+            counts[zone]++;
+        }
+
+        FrameStat toStat(int saturated) {
+            long sum = 0;
+            int count = 0;
+            for (int i = 0; i < sums.length; i++) {
+                sum += sums[i];
+                count += counts[i];
+            }
+            if (count == 0) return null;
+            FrameStat stat = new FrameStat();
+            stat.mean = (double) sum / count;
+            stat.saturatedFraction = (double) saturated / count;
+            if (sums.length > 1) {
+                stat.zoneMeans = new double[sums.length];
+                for (int i = 0; i < sums.length; i++) {
+                    stat.zoneMeans[i] = counts[i] > 0 ? (double) sums[i] / counts[i] : Double.NaN;
+                }
+                stat.zoneCols = cols;
+                stat.zoneRows = rows;
+            }
+            return stat;
+        }
+    }
+
+    private FrameStat yuvStat(Image image, Rect rect, boolean zones) {
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer();
         int rowStride = plane.getRowStride();
         int pixelStride = plane.getPixelStride();
         int step = samplingStep(rect, 1);
-        long sum = 0;
-        int count = 0;
+        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight());
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top; y < rect.bottom; y += step) {
@@ -603,16 +668,11 @@ final class MeterEngine {
                 int index = y * rowStride + x * pixelStride;
                 if (index < 0 || index >= limit) continue;
                 int v = buf.get(index) & 0xFF;
-                sum += v;
-                count++;
+                grid.add(grid.zoneOf(x, y), v);
                 if (v >= 250) saturated++;
             }
         }
-        if (count == 0) return null;
-        FrameStat stat = new FrameStat();
-        stat.mean = (double) sum / count;
-        stat.saturatedFraction = (double) saturated / count;
-        return stat;
+        return grid.toStat(saturated);
     }
 
     private static int samplingStep(Rect rect, int multiple) {
@@ -654,16 +714,25 @@ final class MeterEngine {
 
     private void process(FrameMeta meta, FrameStat stat) {
         joinedFrames++;
-        double signal;
+        double black;
+        double scale;
         double effectiveIso;
         if (MODE_RAW.equals(mode)) {
-            double black = !Double.isNaN(meta.black) ? meta.black : greenBlack(staticBlack);
+            black = !Double.isNaN(meta.black) ? meta.black : greenBlack(staticBlack);
             double white = !Double.isNaN(meta.white) ? meta.white : staticWhite;
-            signal = (stat.mean - black) / Math.max(1.0, white - black);
+            scale = Math.max(1.0, white - black);
             effectiveIso = meta.iso; // RAW is captured before any post-RAW boost
         } else {
-            signal = stat.mean / 255.0;
+            black = 0;
+            scale = 255.0;
             effectiveIso = meta.iso * meta.boost / 100.0;
+        }
+        double signal = (stat.mean - black) / scale;
+        if (stat.zoneMeans != null) {
+            double[] zoneSignals = new double[stat.zoneMeans.length];
+            for (int i = 0; i < zoneSignals.length; i++) zoneSignals[i] = (stat.zoneMeans[i] - black) / scale;
+            double m = ExposureMath.matrixSignal(zoneSignals, stat.zoneCols, stat.zoneRows);
+            if (!Double.isNaN(m)) signal = m;
         }
 
         if (calibrating) {
@@ -676,7 +745,9 @@ final class MeterEngine {
         double h = meta.seconds * effectiveIso / 100.0;
         double minH = tMin * isoMin / 100.0;
         double maxH = tMax * isoMax / 100.0;
-        boolean saturated = stat.saturatedFraction > 0.02 || signal > 0.9;
+        // A spot must not clip at all; a whole-frame reading tolerates clipped lamps or windows in the frame.
+        boolean wholeFrame = meteringMode == METER_AVERAGE || meteringMode == METER_MATRIX;
+        boolean saturated = stat.saturatedFraction > (wholeFrame ? 0.25 : 0.02) || signal > 0.9;
 
         Reading reading = new Reading();
         reading.signal = signal;
@@ -745,8 +816,12 @@ final class MeterEngine {
                 && (meta.aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
                 || meta.aeState == CaptureResult.CONTROL_AE_STATE_LOCKED);
         if (elapsed > 1200 && converged && stat.saturatedFraction < 0.02 && signal > 0) {
+            // Auto-exposure judges the final image, which includes any post-RAW digital boost. A RAW signal is
+            // captured before that boost, so scale it up to the exposure auto-exposure actually intended.
+            double boostFactor = MODE_RAW.equals(mode) ? meta.boost / 100.0 : 1.0;
             calibrationSamples.add(new double[]{
-                    signal, ExposureMath.exposureEv100(aperture, meta.seconds, effectiveIso)});
+                    signal * boostFactor,
+                    ExposureMath.exposureEv100(aperture, meta.seconds, effectiveIso * boostFactor)});
         }
         if (calibrationSamples.size() >= 15 || elapsed > 8000) {
             calibrating = false;
@@ -761,8 +836,8 @@ final class MeterEngine {
                 signals[i] = calibrationSamples.get(i)[0];
                 evs[i] = calibrationSamples.get(i)[1];
             }
-            double ref = median(signals);
-            double aeEv = median(evs);
+            double ref = ExposureMath.median(signals);
+            double aeEv = ExposureMath.median(evs);
             // Keep the loop near the same exposure so the next reading arrives quickly.
             requestedH = ExposureMath.iso100Seconds(aperture, aeEv);
             reference = ref;
@@ -770,13 +845,6 @@ final class MeterEngine {
             applyRequest();
             postCalibration(true, ref, aeEv, null);
         }
-    }
-
-    private static double median(double[] v) {
-        double[] c = v.clone();
-        Arrays.sort(c);
-        int n = c.length;
-        return n % 2 == 1 ? c[n / 2] : (c[n / 2 - 1] + c[n / 2]) / 2.0;
     }
 
     // ---------------------------------------------------------------------------------------------------------

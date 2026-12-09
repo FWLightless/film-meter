@@ -16,8 +16,10 @@ final class SpotOverlay extends View {
 
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint thin = new Paint(Paint.ANTI_ALIAS_FLAG);
     private RectF region = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
     private boolean whole;
+    private boolean grid;
     private Listener listener;
 
     SpotOverlay(Context context) {
@@ -28,15 +30,19 @@ final class SpotOverlay extends View {
         shadow.setStyle(Paint.Style.STROKE);
         shadow.setStrokeWidth(8f);
         shadow.setColor(Color.argb(120, 0, 0, 0));
+        thin.setStyle(Paint.Style.STROKE);
+        thin.setStrokeWidth(2f);
+        thin.setColor(Color.argb(110, 255, 196, 0));
     }
 
     void setListener(Listener l) {
         listener = l;
     }
 
-    void setRegion(RectF r, boolean wholeFrame) {
+    void setRegion(RectF r, boolean wholeFrame, boolean matrixGrid) {
         region = new RectF(r);
         whole = wholeFrame;
+        grid = matrixGrid;
         invalidate();
     }
 
@@ -48,6 +54,17 @@ final class SpotOverlay extends View {
             RectF frame = new RectF(6, 6, w - 6, h - 6);
             canvas.drawRect(frame, shadow);
             canvas.drawRect(frame, stroke);
+            if (grid) {
+                // Portrait view of the 7 x 5 sensor zones: 5 columns, 7 rows.
+                for (int i = 1; i < 5; i++) {
+                    float x = w * i / 5f;
+                    canvas.drawLine(x, 6, x, h - 6, thin);
+                }
+                for (int i = 1; i < 7; i++) {
+                    float y = h * i / 7f;
+                    canvas.drawLine(6, y, w - 6, y, thin);
+                }
+            }
             return;
         }
         RectF r = new RectF(region.left * w, region.top * h, region.right * w, region.bottom * h);

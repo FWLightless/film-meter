@@ -36,8 +36,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final int AMBER = Color.rgb(255, 196, 0);
     private static final int GREY = Color.rgb(150, 150, 150);
 
-    private static final String[] REGION_NAMES = {"点测", "中央", "平均"};
-    private static final float[] REGION_HALF_WIDTH = {0.05f, 0.18f, 0f};
+    private static final String[] REGION_NAMES = {"点测", "中央", "平均", "矩阵"};
+    private static final float[] REGION_HALF_WIDTH = {0.05f, 0.18f, 0f, 0f};
     private static final String[] FLICKER_NAMES = {"防频闪 60Hz", "防频闪 50Hz", "防频闪 关"};
     private static final double[] FLICKER_HALF_PERIOD = {1.0 / 120, 1.0 / 100, 0};
     private static final double[] EQUIV_APERTURES = {1.4, 2, 2.8, 4, 5.6, 8, 11, 16};
@@ -216,7 +216,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         diagText.setPadding(0, dp(10), 0, 0);
         panel.addView(diagText);
         TextView tip = text(12, GREY);
-        tip.setText("轻点预览可移动测光点；音量下键可锁定读数。");
+        tip.setText("轻点预览可移动测光点；音量下键可锁定读数。矩阵测光会压低灯光、天空等过亮区域的影响。");
         panel.addView(tip);
 
         setContentView(root);
@@ -315,6 +315,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         refreshControls();
         engine = new MeterEngine(this, this);
         engine.setRegion(currentRegion());
+        engine.setMeteringMode(regionMode);
         engine.setFlickerHalfPeriod(FLICKER_HALF_PERIOD[flickerMode]);
         engine.open(cameraIds.get(cameraIndex), textureView.getSurfaceTexture());
     }
@@ -570,8 +571,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     // ---------------------------------------------------------------------------------------------------------
     // Metering region
 
+    private boolean wholeFrame() {
+        return regionMode == MeterEngine.METER_AVERAGE || regionMode == MeterEngine.METER_MATRIX;
+    }
+
     private void onSpotMoved(float x, float y) {
-        if (regionMode == 2) return;
+        if (wholeFrame()) return;
         spotX = x;
         spotY = y;
         save();
@@ -579,7 +584,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private RectF currentRegion() {
-        if (regionMode == 2) return new RectF(0f, 0f, 1f, 1f);
+        if (wholeFrame()) return new RectF(0f, 0f, 1f, 1f);
         float hw = REGION_HALF_WIDTH[regionMode];
         float hh = hw * 3f / 4f; // the preview is 3:4, so this keeps the area square on screen
         float cx = Math.max(hw, Math.min(1f - hw, spotX));
@@ -589,8 +594,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void applyRegion() {
         RectF r = currentRegion();
-        overlay.setRegion(r, regionMode == 2);
-        if (engine != null) engine.setRegion(r);
+        overlay.setRegion(r, wholeFrame(), regionMode == MeterEngine.METER_MATRIX);
+        if (engine != null) {
+            engine.setRegion(r);
+            engine.setMeteringMode(regionMode);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------

@@ -119,4 +119,33 @@ public class ExposureMathTest {
         assertEquals(2.0, ExposureMath.parseShutter("2s"), EPS);
         assertTrue(Double.isNaN(ExposureMath.parseShutter("abc")));
     }
+
+    @Test
+    public void matrixUniformSceneEqualsZoneValue() {
+        double[] z = new double[35];
+        java.util.Arrays.fill(z, 0.125);
+        assertEquals(0.125, ExposureMath.matrixSignal(z, 7, 5), 1e-9);
+    }
+
+    @Test
+    public void matrixLimitsBrightLamp() {
+        double[] z = new double[35];
+        java.util.Arrays.fill(z, 0.1);
+        z[0] = 0.9; // a lamp in the corner, more than 3 stops above the rest
+        double matrix = ExposureMath.matrixSignal(z, 7, 5);
+        double plainMean = (0.1 * 34 + 0.9) / 35;
+        assertTrue(matrix < plainMean);
+        assertTrue(matrix > 0.1);
+    }
+
+    @Test
+    public void matrixWeightsCentre() {
+        double[] z = new double[35];
+        java.util.Arrays.fill(z, 0.1);
+        double[] brightCentre = z.clone();
+        brightCentre[2 * 7 + 3] = 0.2;
+        double[] brightCorner = z.clone();
+        brightCorner[0] = 0.2;
+        assertTrue(ExposureMath.matrixSignal(brightCentre, 7, 5) > ExposureMath.matrixSignal(brightCorner, 7, 5));
+    }
 }

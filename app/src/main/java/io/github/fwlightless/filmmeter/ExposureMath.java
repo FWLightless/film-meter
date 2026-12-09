@@ -219,4 +219,43 @@ public final class ExposureMath {
             return Double.NaN;
         }
     }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Matrix metering
+
+    /**
+     * Matrix metering: a centre-weighted mean of zone brightness in which zones far brighter than the scene's
+     * median (lamps, sky) are limited to 1.5 stops above it and very dark zones to 3 stops below, so neither
+     * drags the reading. [zoneSignals] are linear signals (black level already removed).
+     */
+    public static double matrixSignal(double[] zoneSignals, int cols, int rows) {
+        double[] logs = new double[zoneSignals.length];
+        int n = 0;
+        for (double z : zoneSignals) if (!Double.isNaN(z)) logs[n++] = log2(Math.max(z, 1e-6));
+        if (n == 0) return Double.NaN;
+        double med = median(java.util.Arrays.copyOf(logs, n));
+        double lo = Math.pow(2, med - 3);
+        double hi = Math.pow(2, med + 1.5);
+        double sum = 0;
+        double weights = 0;
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                double z = zoneSignals[r * cols + c];
+                if (Double.isNaN(z)) continue;
+                double dx = (c + 0.5) / cols * 2 - 1;
+                double dy = (r + 0.5) / rows * 2 - 1;
+                double w = 0.35 + Math.exp(-(dx * dx + dy * dy) / (2 * 0.45 * 0.45));
+                sum += w * clamp(Math.max(z, 1e-6), lo, hi);
+                weights += w;
+            }
+        }
+        return weights > 0 ? sum / weights : Double.NaN;
+    }
+
+    public static double median(double[] v) {
+        double[] c = v.clone();
+        java.util.Arrays.sort(c);
+        int n = c.length;
+        return n % 2 == 1 ? c[n / 2] : (c[n / 2 - 1] + c[n / 2]) / 2.0;
+    }
 }
