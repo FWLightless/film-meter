@@ -308,13 +308,15 @@ public final class ExposureMath {
         kept = java.util.Arrays.copyOf(kept, k);
         java.util.Arrays.sort(kept);
         int trim = kept.length > 8 ? 2 : 0;
+        // Average the kept zones in stops, as a camera's evaluative meter does: a plain mean let a bright window
+        // that was not quite an outlier pull the reading about half a stop brighter than the camera.
         double sum = 0;
         int m = 0;
         for (int i = trim; i < kept.length - trim; i++) {
-            sum += kept[i];
+            sum += Math.log(kept[i]);
             m++;
         }
-        return m > 0 ? sum / m : med;
+        return m > 0 ? Math.exp(sum / m) : med;
     }
 
     /** How far above mid-grey highlight-priority metering places the 95th-percentile highlight, in stops. */

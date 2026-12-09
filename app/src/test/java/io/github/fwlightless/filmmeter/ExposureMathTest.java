@@ -172,8 +172,17 @@ public class ExposureMathTest {
     public void matrixTrimsTwoEachSide() {
         double[] z = new double[25];
         for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers
-        // Drop 0.100, 0.101 and 0.123, 0.124: the mean of the rest is the middle value 0.112.
-        assertEquals(0.112, ExposureMath.matrixSignal(z), 1e-9);
+        // Drop 0.100, 0.101 and 0.123, 0.124: the log mean of the rest sits at the middle value 0.112.
+        assertEquals(0.112, ExposureMath.matrixSignal(z), 2e-4);
+    }
+
+    @Test
+    public void matrixDoesNotLetAWindowLeadTheReading() {
+        // A third of the frame is a window three stops brighter than the room.
+        double[] z = new double[25];
+        for (int i = 0; i < 25; i++) z[i] = i < 8 ? 0.8 : 0.1;
+        double stops = ExposureMath.log2(ExposureMath.matrixSignal(z) / 0.1);
+        assertTrue("matrix sits " + stops + " stops above the room", stops > 0.5 && stops < 1.2);
     }
 
     @Test
