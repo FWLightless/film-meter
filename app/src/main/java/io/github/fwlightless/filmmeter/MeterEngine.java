@@ -112,6 +112,10 @@ final class MeterEngine {
         boolean shadingCorrected;
         /** The scene was too dark for base ISO, so phone gain was raised; its accuracy is unverified. */
         boolean gainRaised;
+        /** Luminance correction applied for the light's colour, in stops (0 when off or unknown). */
+        double colourStops;
+        /** Red / green ratio of the measured area, black removed. */
+        double redGreen = Double.NaN;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
         /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
@@ -131,6 +135,8 @@ final class MeterEngine {
         int iso;
         int boost = 100;
         double black = Double.NaN;
+        /** Per-photosite black levels of the 2x2 cell, row-major; null when the camera does not report them. */
+        double[] blackCells;
         double white = Double.NaN;
         Integer aeState;
         /** RAW only: the lens shading (vignetting) gains the ISP would apply. */
@@ -150,6 +156,10 @@ final class MeterEngine {
         /** Multi-spot: raw mean and clipped fraction of each point. */
         double[] pointMeans;
         double[] pointSaturated;
+        /** RAW: mean red, green and blue photosite values of the whole measured area (black included). */
+        double rMean = Double.NaN;
+        double gMean = Double.NaN;
+        double bMean = Double.NaN;
         /** Measured area in normalized sensor coordinates (left, top, right, bottom). */
         double[] area;
         /** Multi-spot: centre of each point, normalized sensor coordinates. */
@@ -215,6 +225,9 @@ final class MeterEngine {
     private int cfa = -1;
     private double staticWhite = 1023;
     private double[] staticBlack = {64, 64, 64, 64};
+    /** Weights turning black-subtracted (R, G, B) into luminance, scaled so a daylight grey gives Y = G. */
+    private double[] lumaWeights;
+    private volatile boolean lumaMode = true;
     private boolean boostSupported;
     private boolean zoomRatioSupported;
     private boolean afContinuous;
@@ -563,6 +576,8 @@ final class MeterEngine {
         cfa = arrangement != null ? arrangement : -1;
         Integer white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
         if (white != null && white > 0) staticWhite = white;
+        lumaWeights = luminanceWeights(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
+                chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1));
         BlackLevelPattern pattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
         if (pattern != null) {
             staticBlack = new double[]{
@@ -787,7 +802,10 @@ final class MeterEngine {
             }
             if (MODE_RAW.equals(mode)) {
                 float[] black = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
-                if (black != null && black.length == 4) meta.black = greenBlack(toDouble(black));
+                if (black != null && black.length == 4) {
+                    meta.blackCells = toDouble(black);
+                    meta.black = greenBlack(meta.blackCells);
+                }
                 Integer white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
                 if (white != null && white > 0) meta.white = white;
             }
@@ -972,6 +990,9 @@ final class MeterEngine {
         ZoneGrid grid = new ZoneGrid(rect, cols, rows, staticWhite, histogram);
         int saturated = 0;
         int limit = buf.limit();
+        int[][] rb = redBlueOffsets();
+        long sumR = 0, sumB = 0, sumG = 0;
+        int nR = 0, nB = 0, nG = 0;
         for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
             for (int x = rect.left & ~1; x < rect.right - 1; x += step) {
                 int zone = grid.zoneOf(x, y);
@@ -980,11 +1001,31 @@ final class MeterEngine {
                     if (index < 0 || index + 1 >= limit) continue;
                     int v = buf.getShort(index) & 0xFFFF;
                     grid.add(zone, v);
+                    sumG += v;
+                    nG++;
                     if (v >= saturation) saturated++;
+                }
+                if (rb != null) {
+                    int ri = (y + rb[0][1]) * rowStride + (x + rb[0][0]) * pixelStride;
+                    int bi = (y + rb[1][1]) * rowStride + (x + rb[1][0]) * pixelStride;
+                    if (ri >= 0 && ri + 1 < limit) {
+                        sumR += buf.getShort(ri) & 0xFFFF;
+                        nR++;
+                    }
+                    if (bi >= 0 && bi + 1 < limit) {
+                        sumB += buf.getShort(bi) & 0xFFFF;
+                        nB++;
+                    }
                 }
             }
         }
-        return grid.toStat(saturated);
+        FrameStat stat = grid.toStat(saturated);
+        if (stat != null && nR > 0 && nB > 0 && nG > 0) {
+            stat.rMean = (double) sumR / nR;
+            stat.gMean = (double) sumG / nG;
+            stat.bMean = (double) sumB / nB;
+        }
+        return stat;
     }
 
     /** Accumulates samples into one zone, or into a matrix of zones laid over [rect]. */
@@ -1078,6 +1119,80 @@ final class MeterEngine {
         return step;
     }
 
+    /**
+     * Luminance from camera RGB. The colour transform maps CIE XYZ to camera RGB; its inverse gives Y from camera
+     * RGB. Scaled so that a neutral grey under daylight (D65) has Y equal to its green value, which keeps the
+     * daylight calibration valid while warm or cool light is now read as luminance rather than green alone.
+     */
+    private static double[] luminanceWeights(android.hardware.camera2.params.ColorSpaceTransform colour,
+                                             android.hardware.camera2.params.ColorSpaceTransform calibration) {
+        if (colour == null) return null;
+        double[][] m = toMatrix(colour);
+        if (calibration != null) m = multiply(toMatrix(calibration), m);
+        double[][] inv = invert(m);
+        if (inv == null) return null;
+        double[] d65 = {0.9505, 1.0, 1.0890};
+        double gD65 = m[1][0] * d65[0] + m[1][1] * d65[1] + m[1][2] * d65[2];
+        if (!(gD65 > 0)) return null;
+        return new double[]{inv[1][0] * gD65, inv[1][1] * gD65, inv[1][2] * gD65};
+    }
+
+    private static double[][] toMatrix(android.hardware.camera2.params.ColorSpaceTransform t) {
+        double[][] m = new double[3][3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) m[r][c] = t.getElement(c, r).doubleValue();
+        }
+        return m;
+    }
+
+    private static double[][] multiply(double[][] a, double[][] b) {
+        double[][] o = new double[3][3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                for (int k = 0; k < 3; k++) o[r][c] += a[r][k] * b[k][c];
+            }
+        }
+        return o;
+    }
+
+    private static double[][] invert(double[][] m) {
+        double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if (Math.abs(det) < 1e-12) return null;
+        double[][] o = new double[3][3];
+        o[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det;
+        o[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det;
+        o[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det;
+        o[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det;
+        o[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det;
+        o[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det;
+        o[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det;
+        o[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det;
+        o[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det;
+        return o;
+    }
+
+    /** Offsets of the red [0] and blue [1] photosites inside a 2x2 cell; null for non-Bayer sensors. */
+    private int[][] redBlueOffsets() {
+        switch (cfa) {
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB:
+                return new int[][]{{0, 0}, {1, 1}};
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR:
+                return new int[][]{{1, 1}, {0, 0}};
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG:
+                return new int[][]{{1, 0}, {0, 1}};
+            case CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG:
+                return new int[][]{{0, 1}, {1, 0}};
+            default:
+                return null;
+        }
+    }
+
+    void setLuminanceMode(boolean on) {
+        lumaMode = on;
+    }
+
     /** Green photosite offsets inside a 2x2 cell, from the colour filter arrangement. */
     private int[][] greenOffsets() {
         switch (cfa) {
@@ -1106,6 +1221,28 @@ final class MeterEngine {
         return d;
     }
 
+    private double lastColourStops;
+    private double lastRedGreen = Double.NaN;
+
+    /** Luminance / green for the measured area, or 0 to leave green alone. */
+    private double colourFactor(FrameStat stat, double[] blackCells) {
+        lastRedGreen = Double.NaN;
+        double[] w = lumaWeights;
+        int[][] rb = redBlueOffsets();
+        if (w == null || rb == null || Double.isNaN(stat.rMean) || blackCells == null || blackCells.length != 4) {
+            return 0;
+        }
+        double r = stat.rMean - blackCells[rb[0][1] * 2 + rb[0][0]];
+        double b = stat.bMean - blackCells[rb[1][1] * 2 + rb[1][0]];
+        double g = stat.gMean - greenBlack(blackCells);
+        if (!(g > 2)) return 0;
+        lastRedGreen = r / g;
+        if (!lumaMode) return 0;
+        double y = w[0] * r + w[1] * g + w[2] * b;
+        double k = y / g;
+        return k > 0.25 && k < 4 ? k : 0;
+    }
+
     private void process(FrameMeta meta, FrameStat stat) {
         joinedFrames++;
         double black;
@@ -1116,6 +1253,14 @@ final class MeterEngine {
             double white = !Double.isNaN(meta.white) ? meta.white : staticWhite;
             scale = Math.max(1.0, white - black);
             effectiveIso = meta.iso; // RAW is captured before any post-RAW boost
+            double k = colourFactor(stat, meta.blackCells != null ? meta.blackCells : staticBlack);
+            if (k > 0) {
+                // Folding the factor into the scale makes every signal below luminance instead of green.
+                scale /= k;
+                lastColourStops = ExposureMath.log2(k);
+            } else {
+                lastColourStops = 0;
+            }
         } else {
             black = 0;
             scale = 255.0;
@@ -1194,6 +1339,8 @@ final class MeterEngine {
         reading.shadingCorrected = shading != null;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
+        reading.colourStops = lastColourStops;
+        reading.redGreen = lastRedGreen;
 
         if (saturated) {
             reading.saturated = true;
@@ -1296,6 +1443,8 @@ final class MeterEngine {
         reading.shadingCorrected = shading != null;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
+        reading.colourStops = lastColourStops;
+        reading.redGreen = lastRedGreen;
         reading.signal = sMax;
         reading.pointX = px;
         reading.pointY = py;

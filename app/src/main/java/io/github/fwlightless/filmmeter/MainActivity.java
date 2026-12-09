@@ -116,6 +116,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private HistogramView histView;
     private TextureView textureView;
     private SpotOverlay overlay;
+    private boolean lumaMode = true;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
@@ -233,6 +234,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         pinhole = prefs.getBoolean("pinhole", false);
         mono = prefs.getBoolean("mono", false);
         histogram = prefs.getBoolean("histogram", false);
+        lumaMode = prefs.getBoolean("lumaMode", true);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
         compLocked = prefs.getBoolean("compLocked", false);
@@ -293,6 +295,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("pinhole", pinhole)
                 .putBoolean("mono", mono)
                 .putBoolean("histogram", histogram)
+                .putBoolean("lumaMode", lumaMode)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
                 .putBoolean("compLocked", compLocked)
@@ -882,6 +885,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         fineSixths = prefs.getInt("fine_" + key, 0);
         if (engine != null) {
             engine.setReference(reference);
+            engine.setLuminanceMode(lumaMode);
             double[][] lin = loadLinearity(key);
             engine.setLinearity(lin == null ? null : lin[0], lin == null ? null : lin[1]);
         }
@@ -1698,6 +1702,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }));
             String lens = cameraIds != null && cameraIndex < cameraIds.size() ? cameraIds.get(cameraIndex) : "?";
             meter.addView(divider());
+            meter.addView(switchRow("按亮度测光（暖光下更准）", lumaMode, on -> {
+                lumaMode = on;
+                save();
+                if (engine != null) engine.setLuminanceMode(on);
+            }));
+            meter.addView(divider());
             meter.addView(valueRow("手机镜头", "镜头 " + lens, "切换", v -> {
                 switchCamera();
                 rebuild[0].run();
@@ -1739,6 +1749,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             sb.append(String.format(Locale.US, "\n信号 %.4f / 基准 %.4f", r.signal, r.reference));
             if ("RAW".equals(engineLabel)) sb.append(r.shadingCorrected ? " · 暗角已校正" : " · 无暗角数据");
             if (r.gainRaised) sb.append("\n已提高手机 ISO（高 ISO 增益未经验证）");
+            if (!Double.isNaN(r.redGreen)) {
+                sb.append(String.format(Locale.US, "\n光色 R/G %.2f · 亮度修正 %+.2f 档%s", r.redGreen, r.colourStops,
+                        lumaMode ? "" : "（已关闭）"));
+            }
         }
         sb.append(String.format(Locale.US, "\n微调 %+.2f 档 · 取景放大 %.2f×", fineSixths / 6.0, zoom()));
         double[][] lin = loadLinearity(engineKey);
