@@ -133,13 +133,24 @@ public class ExposureMathTest {
     }
 
     @Test
-    public void matrixDropsALampButAverageDoesNot() {
+    public void lampsDoNotRunAwayWithTheReading() {
         double[] z = new double[25];
         java.util.Arrays.fill(z, 0.1);
         z[0] = 1.0;  // lamp, more than 2.5 stops above the median
         z[24] = 0.001; // deep shadow
         assertEquals(0.1, ExposureMath.matrixSignal(z), 1e-9);
-        assertTrue(ExposureMath.averageSignal(z) > 0.13);
+        double avg = ExposureMath.averageSignal(z);
+        assertTrue(avg > 0.08 && avg < 0.11); // a linear mean would read 0.136
+    }
+
+    @Test
+    public void averageIsNotPulledByASmallWindow() {
+        // Room at 0.1; a window 5.7 stops brighter over 4 of 100 zones. Linear mean: about 3x (+1.6 stops).
+        double[] z = new double[100];
+        java.util.Arrays.fill(z, 0.1);
+        for (int i = 0; i < 4; i++) z[i] = 0.1 * 52;
+        double stops = ExposureMath.log2(ExposureMath.averageSignal(z) / 0.1);
+        assertTrue(stops > 0 && stops < 0.15);
     }
 
     @Test
@@ -156,10 +167,10 @@ public class ExposureMathTest {
         double[] edge = new double[20 * 15];
         java.util.Arrays.fill(centre, 0.1);
         java.util.Arrays.fill(edge, 0.1);
-        centre[7 * 20 + 10] = 1.0;
-        edge[0] = 1.0;
+        for (int r = 6; r <= 8; r++) for (int c = 9; c <= 11; c++) centre[r * 20 + c] = 0.4;
+        for (int r = 0; r <= 2; r++) for (int c = 0; c <= 2; c++) edge[r * 20 + c] = 0.4;
         assertTrue(ExposureMath.centerWeightedSignal(centre, 20, 15)
-                > ExposureMath.centerWeightedSignal(edge, 20, 15) + 0.005);
+                > ExposureMath.centerWeightedSignal(edge, 20, 15) * 1.1);
     }
 
     @Test

@@ -217,37 +217,53 @@ public final class ExposureMath {
     // ---------------------------------------------------------------------------------------------------------
     // Whole-frame metering patterns. Zone values are linear signals (black level removed), row-major.
 
-    /** Plain mean of all zones, each zone counted equally. */
+    /**
+     * Average of the frame, taken the way the eye and camera meters judge brightness: in stops (a log mean), with
+     * each zone held to at most 2.5 stops above the frame's median. A plain linear mean lets a window or lamp
+     * covering a few percent of the frame pull the reading one to two stops too bright.
+     */
     public static double averageSignal(double[] zones) {
-        double sum = 0;
-        int n = 0;
-        for (double z : zones) {
-            if (Double.isNaN(z)) continue;
-            sum += z;
-            n++;
-        }
-        return n > 0 ? sum / n : Double.NaN;
+        return weightedLogMean(zones, null);
     }
 
     /**
-     * Centre-weighted mean: Gaussian weights over the frame (coordinates -1..1 on each axis, sigma 0.35), so the
-     * central third carries most of the reading and the edges still count a little.
+     * Centre-weighted mean in stops: Gaussian weights over the frame (coordinates -1..1 on each axis, sigma 0.35),
+     * so the central third carries most of the reading and the edges still count a little. Bright zones are held
+     * as in {@link #averageSignal}.
      */
     public static double centerWeightedSignal(double[] zones, int cols, int rows) {
-        double sum = 0;
-        double weights = 0;
+        double[] w = new double[zones.length];
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                double z = zones[r * cols + c];
-                if (Double.isNaN(z)) continue;
                 double dx = (c + 0.5) / cols * 2 - 1;
                 double dy = (r + 0.5) / rows * 2 - 1;
-                double w = Math.exp(-(dx * dx + dy * dy) / (2 * 0.35 * 0.35));
-                sum += w * z;
-                weights += w;
+                w[r * cols + c] = Math.exp(-(dx * dx + dy * dy) / (2 * 0.35 * 0.35));
             }
         }
-        return weights > 0 ? sum / weights : Double.NaN;
+        return weightedLogMean(zones, w);
+    }
+
+    /** Highlights above the median are held to this many stops when averaging. */
+    public static final double AVERAGE_HIGHLIGHT_CAP_STOPS = 2.5;
+
+    private static double weightedLogMean(double[] zones, double[] weights) {
+        int n = 0;
+        double[] valid = new double[zones.length];
+        for (double z : zones) if (!Double.isNaN(z)) valid[n++] = z;
+        if (n == 0) return Double.NaN;
+        double med = Math.max(median(java.util.Arrays.copyOf(valid, n)), 1e-6);
+        double hi = med * Math.pow(2, AVERAGE_HIGHLIGHT_CAP_STOPS);
+        double lo = med / 64;
+        double sum = 0;
+        double wsum = 0;
+        for (int i = 0; i < zones.length; i++) {
+            double z = zones[i];
+            if (Double.isNaN(z)) continue;
+            double w = weights != null ? weights[i] : 1.0;
+            sum += w * Math.log(clamp(z, lo, hi));
+            wsum += w;
+        }
+        return wsum > 0 ? Math.exp(sum / wsum) : Double.NaN;
     }
 
     /** Groups a fine grid into a coarse grid of [outCols] x [outRows] by averaging blocks. */
