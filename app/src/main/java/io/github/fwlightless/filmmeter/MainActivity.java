@@ -890,6 +890,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             engine.setReference(reference);
             engine.setLuminanceMode(lumaMode);
             engine.setShadingMode(shadingMode);
+            applyColourCalibration();
             double[][] lin = loadLinearity(key);
             engine.setLinearity(lin == null ? null : lin[0], lin == null ? null : lin[1]);
         }
@@ -2160,6 +2161,26 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }));
         body.addView(day, cardParams());
 
+        LinearLayout warm = card("暖光校准（第二点）");
+        warm.addView(text("手机只看得准日光。先在日光下用上面的参考读数校准一次，再到暖色灯光下，对准同一块区域，"
+                + "填入参考表在灯光下的读数。之后会按光的颜色自动在两点之间修正。", 13, MUTED));
+        warm.addView(text(colourCalibrationSummary(), 13, Color.WHITE));
+        EditText iso2 = field("ISO", InputType.TYPE_CLASS_NUMBER);
+        EditText ap2 = field("光圈", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText sh2 = field("快门（例如 1/8）", InputType.TYPE_CLASS_TEXT);
+        iso2.setText(prefs.getString("calIso2", prefs.getString("calIso", "")));
+        ap2.setText(prefs.getString("calAp2", prefs.getString("calAp", "")));
+        sh2.setText(prefs.getString("calSh2", ""));
+        warm.addView(iso2);
+        warm.addView(ap2);
+        warm.addView(sh2);
+        warm.addView(outlineButton("用灯光下的参考读数校准", v -> {
+            if (calibrateColour(iso2.getText().toString(), ap2.getText().toString(), sh2.getText().toString())) {
+                d[0].dismiss();
+            }
+        }));
+        body.addView(warm, cardParams());
+
         LinearLayout lin = card("长曝光检查");
         double[][] linNow = loadLinearity(engineKey);
         lin.addView(text("暗处读数偏差时用。对着一面均匀、亮度适中的墙（索尼在 f/2.8、ISO 400 下约 1/30～1/60），"
@@ -2230,12 +2251,77 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             return false;
         }
         double truth = ExposureMath.exposureEv100(n, t, iso);
-        double newRef = ExposureMath.recalibratedReference(reference, lastReading.ev100, truth);
-        prefs.edit().putString("calIso", isoText.trim()).putString("calAp", apText.trim())
-                .putString("calSh", shutterText.trim()).putInt("fine_" + engineKey, 0).apply();
+        double newRef = ExposureMath.recalibratedReference(reference, lastReading.ev100 - lastReading.colourStops, truth);
+        SharedPreferences.Editor ed = prefs.edit().putString("calIso", isoText.trim()).putString("calAp", apText.trim())
+                .putString("calSh", shutterText.trim()).putInt("fine_" + engineKey, 0)
+                .remove("rg2_" + engineKey).remove("cst_" + engineKey);
+        if (!Double.isNaN(lastReading.redGreen)) ed.putFloat("rg1_" + engineKey, (float) lastReading.redGreen);
+        else ed.remove("rg1_" + engineKey);
+        ed.apply();
+        if (engine != null) engine.setColourCalibration(Double.NaN, Double.NaN, Double.NaN);
         fineSixths = 0;
         storeReference(newRef);
         Toast.makeText(this, String.format(Locale.CHINA, "已校准：EV100 %.1f", truth), Toast.LENGTH_SHORT).show();
+        return true;
+    }
+
+    private void applyColourCalibration() {
+        if (engine == null || engineKey == null) return;
+        engine.setColourCalibration(prefs.getFloat("rg1_" + engineKey, Float.NaN),
+                prefs.getFloat("rg2_" + engineKey, Float.NaN), prefs.getFloat("cst_" + engineKey, Float.NaN));
+    }
+
+    private String colourCalibrationSummary() {
+        float rg1 = prefs.getFloat("rg1_" + engineKey, Float.NaN);
+        float rg2 = prefs.getFloat("rg2_" + engineKey, Float.NaN);
+        float st = prefs.getFloat("cst_" + engineKey, Float.NaN);
+        if (Float.isNaN(rg1)) return "第一点（日光）还没有记录光色：请先在日光下用参考读数校准一次";
+        if (Float.isNaN(rg2) || Float.isNaN(st)) {
+            return String.format(Locale.US, "已记录日光点 R/G %.2f；灯光点未设置", rg1);
+        }
+        return String.format(Locale.US, "日光点 R/G %.2f · 灯光点 R/G %.2f · 灯光下修正 %+.2f 档", rg1, rg2, st);
+    }
+
+    /** Second calibration point: the same reference meter under light of a different colour. */
+    private boolean calibrateColour(String isoText, String apText, String shutterText) {
+        double iso, n;
+        try {
+            iso = Double.parseDouble(isoText.trim());
+            n = Double.parseDouble(apText.trim());
+        } catch (NumberFormatException e) {
+            Toast.makeText(this, "请填写 ISO 和光圈", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        double t = ExposureMath.parseShutter(shutterText);
+        if (!(iso > 0) || !(n > 0) || !(t > 0)) {
+            Toast.makeText(this, "快门格式例如 1/250 或 0.5", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        MeterEngine.Reading r = lastReading;
+        if (r == null || Double.isNaN(r.ev100) || !r.stable || Double.isNaN(r.redGreen)) {
+            Toast.makeText(this, "请先对准参考区域，等读数稳定", Toast.LENGTH_LONG).show();
+            return false;
+        }
+        float rg1 = prefs.getFloat("rg1_" + engineKey, Float.NaN);
+        if (Float.isNaN(rg1)) {
+            Toast.makeText(this, "请先在日光下用上面的参考读数校准一次", Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if (Math.abs(Math.log(r.redGreen / rg1)) < 0.1) {
+            Toast.makeText(this, String.format(Locale.CHINA,
+                    "现在的光色（R/G %.2f）和日光点（%.2f）太接近，请换到暖色灯光下", r.redGreen, rg1), Toast.LENGTH_LONG).show();
+            return false;
+        }
+        double truth = ExposureMath.exposureEv100(n, t, iso);
+        double uncorrected = r.ev100 - r.colourStops + fineSixths / 6.0;
+        double stops = truth - uncorrected;
+        prefs.edit().putFloat("rg2_" + engineKey, (float) r.redGreen).putFloat("cst_" + engineKey, (float) stops)
+                .putString("calIso2", isoText.trim()).putString("calAp2", apText.trim())
+                .putString("calSh2", shutterText.trim()).apply();
+        applyColourCalibration();
+        refreshReading();
+        Toast.makeText(this, String.format(Locale.CHINA, "灯光下修正 %+.2f 档（R/G %.2f）", stops, r.redGreen),
+                Toast.LENGTH_LONG).show();
         return true;
     }
 

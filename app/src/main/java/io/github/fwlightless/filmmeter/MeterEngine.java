@@ -235,6 +235,14 @@ final class MeterEngine {
     private volatile boolean shadingMode = true;
     private double lastShadingCentre = Double.NaN;
 
+    /** Two-point colour calibration: no correction at red/green [rg1], [stops] at [rg2]; NaN clears it. */
+    private volatile double[] colourCal;
+
+    void setColourCalibration(double rg1, double rg2, double stops) {
+        colourCal = Double.isNaN(rg1) || Double.isNaN(rg2) || Double.isNaN(stops) || Math.abs(Math.log(rg2 / rg1)) < 0.05
+                ? null : new double[]{rg1, rg2, stops};
+    }
+
     void setShadingMode(boolean on) {
         shadingMode = on;
     }
@@ -1265,6 +1273,12 @@ final class MeterEngine {
         if (!(g > 2)) return 0;
         lastRedGreen = r / g;
         lastBlueGreen = b / g;
+        double[] cal = colourCal;
+        if (cal != null && lastRedGreen > 0) {
+            // Measured against a reference meter in two lights: interpolate in log red/green.
+            double stops = cal[2] * Math.log(lastRedGreen / cal[0]) / Math.log(cal[1] / cal[0]);
+            return Math.pow(2, ExposureMath.clamp(stops, -1.5, 1.5));
+        }
         if (!lumaMode || w == null) return 0;
         double y = w[0] * r + w[1] * g + w[2] * b;
         double k = y / g;
