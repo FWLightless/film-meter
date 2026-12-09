@@ -56,6 +56,11 @@ final class MeterEngine {
     private static final String TAG = "FilmMeter";
 
     static final int METER_SPOT = 0;
+    /**
+     * Highlight priority meters this percentile of the frame: high enough that a window or sky covering a few
+     * percent of the frame counts (the 95th percentile missed them), low enough to ignore tiny specular glints.
+     */
+    static final double HIGHLIGHT_PERCENTILE = 0.99;
     static final int METER_CENTER = 1;
     static final int METER_AVERAGE = 2;
     static final int METER_MATRIX = 3;
@@ -1341,7 +1346,7 @@ final class MeterEngine {
                     break;
                 case METER_HIGHLIGHT:
                     if (stat.histogram != null) {
-                        double p95 = (ExposureMath.percentile(stat.histogram, 0.95, stat.histogramMax) - black)
+                        double p95 = (ExposureMath.percentile(stat.histogram, HIGHLIGHT_PERCENTILE, stat.histogramMax) - black)
                                 / scale;
                         highlightClipped = p95 > 0.9;
                         // The highlight should land HIGHLIGHT_PLACEMENT_STOPS above mid-grey.

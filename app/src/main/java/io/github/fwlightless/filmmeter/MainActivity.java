@@ -97,7 +97,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             "高斯加权的平均亮度，偏重画面中央三分之一。",
             "整个画面的无加权平均亮度。",
             "5×5 分区网格，剔除最亮 / 最暗的异常值后取其余平均。",
-            "按第 95 百分位高光曝光，放在中间灰以上 2 档，保留明亮细节。",
+            "按画面最亮的 1%（窗户、天空）曝光，放在中间灰以上 2 档，保留高光细节。",
             "放置多个测光点，读数取其平均值并显示 SBR。点按添加，再点一下删除。",
             "在 9×9 亮度网格中自动把三个测光点放在最暗、中间调和最亮的格子上，提供与多点相同的 SBR 读数。"};
     private static final String[] FLICKER_NAMES = {"60Hz", "50Hz", "关"};
