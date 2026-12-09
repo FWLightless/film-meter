@@ -80,7 +80,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final float T_BODY = 14;
     private static final float T_TITLE = 20;
     private static final float T_SMALL = 11;
-    private static final float T_WHEEL = 18;
+    private static final float T_WHEEL = 13;
     private static final float T_LABEL = 13;
 
     /** Share of the scale's width taken by the light shutter column. */
@@ -418,7 +418,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
         });
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        vp.setMargins(0, dp(10), 0, dp(10));
+        vp.setMargins(0, dp(10), 0, dp(22));
         panel.addView(viewer, vp);
 
         previewBox = new CoverFrame(this);
@@ -520,6 +520,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38),
                 Gravity.CENTER_VERTICAL);
         hp.setMargins(dp(6), 0, dp(6), 0);
+        hp.height = dp(32);
         rest.addView(highlight, hp);
         band.addView(rest, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3f));
         wheels.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
@@ -774,8 +775,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER);
-        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(12), dp(12)));
-        TextView t = text(s, 10, MUTED);
+        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        TextView t = text(s, T_SMALL + 1, MUTED);
         t.setSingleLine(true);
         box.addView(t);
         if (l != null) box.setOnClickListener(l);

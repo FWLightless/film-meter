@@ -548,6 +548,8 @@ final class MeterEngine {
     // ---------------------------------------------------------------------------------------------------------
     // Requests
 
+    private long lastExposureNs;
+
     private void applyRequest() {
         if (session == null || device == null || closed) return;
         try {
@@ -594,6 +596,15 @@ final class MeterEngine {
                 b.set(CaptureRequest.SENSOR_SENSITIVITY, s.iso);
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION,
                         Math.max(Math.max(exposureNs, minFrameDurationNs), 33_333_333L));
+                // Long frames already queued would freeze the preview for a second or more after the scene
+                // brightens; drop them so the shorter exposure takes effect at once.
+                if (lastExposureNs > 60_000_000L && exposureNs < lastExposureNs / 2) {
+                    try {
+                        session.abortCaptures();
+                    } catch (CameraAccessException | RuntimeException ignored) {
+                    }
+                }
+                lastExposureNs = exposureNs;
             }
             session.setRepeatingRequest(b.build(), captureCallback, handler);
         } catch (CameraAccessException | RuntimeException e) {
@@ -1026,7 +1037,7 @@ final class MeterEngine {
         if (saturated) {
             reading.saturated = true;
             reading.ev100 = ema;
-            steer(Math.max(minH, h / 8));
+            steer(Math.max(minH, h / (signal > 0.97 || stat.saturatedFraction > 0.6 ? 64 : 8)));
             publish(reading, true);
             return;
         }
@@ -1131,7 +1142,7 @@ final class MeterEngine {
         if (clipped || sMax > 0.9) {
             reading.saturated = true;
             reading.ev100 = ema;
-            steer(Math.max(minH, h / 8));
+            steer(Math.max(minH, h / (sMax > 0.97 ? 64 : 8)));
             publish(reading, true);
             return;
         }
