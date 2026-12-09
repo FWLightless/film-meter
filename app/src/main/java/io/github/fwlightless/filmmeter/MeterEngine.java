@@ -1385,7 +1385,10 @@ final class MeterEngine {
         } else if (meteringMode == METER_HIGHLIGHT) {
             saturated = highlightClipped;
         } else {
-            saturated = stat.saturatedFraction > 0.25 || signal > 0.9;
+            // Whole-frame patterns hold bright zones to a few stops above the rest, so a clipped window or lamp
+            // does not spoil the reading; only back off when the reading itself nears clipping. Treating clipped
+            // windows as overexposure made the exposure swing up and down in high-contrast scenes.
+            saturated = signal > 0.6 || stat.saturatedFraction > 0.9;
         }
 
         Reading reading = new Reading();
@@ -1406,7 +1409,7 @@ final class MeterEngine {
         if (saturated) {
             reading.saturated = true;
             reading.ev100 = ema;
-            steer(Math.max(minH, h / (signal > 0.97 || stat.saturatedFraction > 0.6 ? 64 : 8)));
+            steer(Math.max(minH, h / (signal > 0.97 || stat.saturatedFraction > 0.9 ? 64 : 8)));
             publish(reading, true);
             return;
         }
