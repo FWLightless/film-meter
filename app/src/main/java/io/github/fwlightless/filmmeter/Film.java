@@ -1,0 +1,318 @@
+package io.github.fwlightless.filmmeter;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * A film stock and its reciprocity behaviour.
+ *
+ * The preset list and the manufacturer reciprocity data are adapted from LuxMeter
+ * (https://github.com/gdwrd/LuxMeter, Apache License 2.0, see third_party/LuxMeter-LICENSE),
+ * translated to Java and Chinese, with additional stocks (Fujifilm Provia 100F, Velvia 100 and others).
+ */
+public final class Film {
+    public static final String NEGATIVE = "彩色负片";
+    public static final String SLIDE = "反转片";
+    public static final String BW = "黑白";
+    public static final String CINE = "电影卷";
+
+    enum Kind { POWER, TABLE, RANGE, NONE }
+
+    public final String id;
+    public final String brand;
+    public final String name;
+    public final int iso;
+    public final String type;
+    final Kind kind;
+    /** POWER: Tc = threshold * (Tm / threshold)^power above threshold. */
+    final double power;
+    final double threshold;
+    /** Shortest and longest metered time the data covers (RANGE: no correction inside). */
+    final double minSeconds;
+    final double maxSeconds;
+    /** TABLE: metered and actual times, interpolated in log space. */
+    final double[] tableMetered;
+    final double[] tableActual;
+    /** Extra guidance in Chinese, shown with the film. */
+    public final String note;
+    public final String source;
+    public final boolean custom;
+
+    private Film(String id, String brand, String name, int iso, String type, Kind kind, double power, double threshold,
+                 double minSeconds, double maxSeconds, double[] tableMetered, double[] tableActual, String note,
+                 String source, boolean custom) {
+        this.id = id;
+        this.brand = brand;
+        this.name = name;
+        this.iso = iso;
+        this.type = type;
+        this.kind = kind;
+        this.power = power;
+        this.threshold = threshold;
+        this.minSeconds = minSeconds;
+        this.maxSeconds = maxSeconds;
+        this.tableMetered = tableMetered;
+        this.tableActual = tableActual;
+        this.note = note;
+        this.source = source;
+        this.custom = custom;
+    }
+
+    public String displayName() {
+        return brand + " " + name;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Reciprocity
+
+    /** Result of applying reciprocity to a metered time. */
+    public static final class Correction {
+        /** Time to actually expose, in seconds. */
+        public final double seconds;
+        /** True when the time differs from the metered time because of reciprocity. */
+        public final boolean corrected;
+        /** True when the time lies outside what the film's data covers (the metered time is returned). */
+        public final boolean unsupported;
+
+        Correction(double seconds, boolean corrected, boolean unsupported) {
+            this.seconds = seconds;
+            this.corrected = corrected;
+            this.unsupported = unsupported;
+        }
+    }
+
+    public Correction correct(double metered) {
+        if (!(metered > 0)) return new Correction(metered, false, true);
+        switch (kind) {
+            case POWER:
+                if (metered < minSeconds) return new Correction(metered, false, true);
+                if (metered <= threshold) return new Correction(metered, false, false);
+                return new Correction(threshold * Math.pow(metered / threshold, power), true, false);
+            case TABLE: {
+                if (metered < minSeconds || metered > tableMetered[tableMetered.length - 1]) {
+                    return new Correction(metered, false, true);
+                }
+                if (metered <= tableMetered[0]) return new Correction(metered, false, false);
+                for (int i = 1; i < tableMetered.length; i++) {
+                    if (metered <= tableMetered[i]) {
+                        double slope = Math.log(tableActual[i] / tableActual[i - 1])
+                                / Math.log(tableMetered[i] / tableMetered[i - 1]);
+                        double t = tableActual[i - 1] * Math.pow(metered / tableMetered[i - 1], slope);
+                        return new Correction(t, true, false);
+                    }
+                }
+                return new Correction(metered, false, true);
+            }
+            case RANGE:
+                boolean inside = metered >= minSeconds && metered <= maxSeconds;
+                return new Correction(metered, false, !inside);
+            default:
+                // Unknown data: short exposures are ordinary for every film, long ones are flagged.
+                return new Correction(metered, false, metered > 1.0);
+        }
+    }
+
+    /** One line describing the reciprocity data, in Chinese. */
+    public String reciprocitySummary() {
+        switch (kind) {
+            case POWER:
+                return String.format(Locale.US, "%s以内无需补偿，更长按厂商公式 Tc = Tm^%.2f 补偿",
+                        seconds(threshold), power);
+            case TABLE:
+                return "按厂商时间表补偿（表内各点之间为插值估算）";
+            case RANGE:
+                return seconds(minSeconds) + " 到 " + seconds(maxSeconds) + " 无需补偿，超出范围请查厂商资料";
+            default:
+                return "没有官方倒易律数据，1 秒以上的曝光请自行测试";
+        }
+    }
+
+    private static String seconds(double s) {
+        if (s >= 60) return String.format(Locale.US, "%.0f 分钟", s / 60);
+        if (s >= 1) return String.format(Locale.US, "%.0f 秒", s);
+        return String.format(Locale.US, "1/%.0f 秒", 1 / s);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Custom films
+
+    public static Film custom(String id, String name, int iso, String type, double power) {
+        Kind kind = power >= 1.0 ? Kind.POWER : Kind.NONE;
+        return new Film(id, "自定义", name, iso, type, kind, Math.max(1.0, power), 1.0, 0, Double.MAX_VALUE, null,
+                null, power >= 1.0 ? "你填写的倒易律指数" : "", null, true);
+    }
+
+    public JSONObject toJson() throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", id);
+        o.put("name", name);
+        o.put("iso", iso);
+        o.put("type", type);
+        o.put("power", kind == Kind.POWER ? power : 0);
+        return o;
+    }
+
+    public static Film fromJson(JSONObject o) {
+        return custom(o.optString("id"), o.optString("name", "自定义胶卷"), o.optInt("iso", 100),
+                o.optString("type", NEGATIVE), o.optDouble("power", 0));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Catalogue
+
+    private static Film power(String brand, String name, int iso, String type, double p, double min, String note,
+                              String source) {
+        return new Film(id(brand, name), brand, name, iso, type, Kind.POWER, p, 1.0, min, Double.MAX_VALUE, null,
+                null, note, source, false);
+    }
+
+    private static Film range(String brand, String name, int iso, String type, double min, double max, String note,
+                              String source) {
+        return new Film(id(brand, name), brand, name, iso, type, Kind.RANGE, 1, 1, min, max, null, null, note,
+                source, false);
+    }
+
+    private static Film none(String brand, String name, int iso, String type, String note, String source) {
+        return new Film(id(brand, name), brand, name, iso, type, Kind.NONE, 1, 1, 0, 1, null, null, note, source,
+                false);
+    }
+
+    private static String id(String brand, String name) {
+        return (brand + "_" + name).toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_");
+    }
+
+    private static final String ILFORD = "https://www.ilfordphoto.com/wp/wp-content/uploads/2024/05/Reciprocity-Failure-Compensation-v2.pdf";
+    private static final String LOMO_COLOR = "https://www.lomography.com/magazine/346332-a-guide-for-newbies-using-lomography-films-effectively-pt-ii";
+    private static final String LOMO_BW = "https://www.lomography.com/magazine/357064-tipster-lomography-black-white-film-comparison-guide";
+
+    private static List<Film> catalogue;
+
+    public static synchronized List<Film> catalogue() {
+        if (catalogue != null) return catalogue;
+        List<Film> f = new ArrayList<>();
+        // Slide films first: the user shoots slide.
+        f.add(range("Fujifilm", "Velvia 50", 50, SLIDE, 1.0 / 4000, 1,
+                "超过 1 秒需加光圈并加品红滤镜；64 秒以上厂商不推荐",
+                "https://www.fujifilm.com.hk/products/professional_films/pdf/velvia_50_datasheet.pdf"));
+        f.add(range("Fujifilm", "Velvia 100", 100, SLIDE, 1.0 / 4000, 60,
+                "2 分钟及以上需要色彩和曝光补偿",
+                "https://archive.org/download/manualsonline-id-8a2be063-a576-9414-fd21-a085127eed70/8a2be063-a576-9414-fd21-a085127eed70.pdf"));
+        f.add(range("Fujifilm", "Provia 100F", 100, SLIDE, 1.0 / 4000, 128,
+                "4 分钟：+1/3 档并加 2.5G；8 分钟：+1/2 档并加 5G（厂商数据）",
+                "https://www.digitaltruth.com/products/fuji_tech/Provia100f.pdf"));
+        f.add(range("Kodak", "Ektachrome E100", 100, SLIDE, 1.0 / 10000, 10,
+                "日光、标准冲洗下 1/10000 到 10 秒无需补偿；更长需按颜色滤镜指引",
+                "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/e4000_ektachrome_100.pdf"));
+        f.add(none("AgfaPhoto", "CT Precisa 100", 100, SLIDE, "", null));
+        f.add(none("Lomography", "LomoChrome Purple", 400, NEGATIVE, "官方建议 EI 100–400", null));
+        f.add(none("Lomography", "LomoChrome Metropolis", 400, NEGATIVE, "官方建议 EI 100–400", null));
+
+        // Kodak colour negative
+        f.add(range("Kodak", "Portra 160", 160, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/2025-07/e4051.pdf"));
+        f.add(range("Kodak", "Portra 400", 400, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/e4050_portra_400.pdf"));
+        f.add(range("Kodak", "Portra 800", 800, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/2025-07/e4040.pdf"));
+        f.add(range("Kodak", "Ektar 100", 100, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/2025-07/e4046.pdf"));
+        f.add(range("Kodak", "Gold 200", 200, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/E7022_Gold_200.pdf"));
+        f.add(range("Kodak", "UltraMax 400", 400, NEGATIVE, 1.0 / 10000, 1, "", "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/E7023_max_400.pdf"));
+        f.add(range("Kodak", "ColorPlus 200", 200, NEGATIVE, 0, 1, "厂商没有公布倒易律范围，1 秒以内按正常曝光估算", null));
+        f.add(none("Kodak", "Pro Image 100", 100, NEGATIVE, "", null));
+
+        // Fujifilm colour negative
+        f.add(range("Fujifilm", "Superia X-TRA 400", 400, NEGATIVE, 1.0 / 4000, 2, "更长曝光按厂商光圈补偿表",
+                "https://asset.fujifilm.com/www/us/files/2025-06/8abba3dd9d004f44d1e9c7fdbdf5c520/films_superia-xtra400_datasheet_01.pdf"));
+        f.add(none("Fujifilm", "Fujicolor 200", 200, NEGATIVE, "", null));
+        f.add(none("Fujifilm", "Fujicolor C200", 200, NEGATIVE, "", null));
+        f.add(none("Fujifilm", "Superia Premium 400", 400, NEGATIVE, "", null));
+
+        // Other colour negative
+        f.add(range("CineStill", "50D", 50, NEGATIVE, 0, 1, "1 秒以上请包围曝光测试", "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films"));
+        f.add(range("CineStill", "400D", 400, NEGATIVE, 0, 1, "1 秒以上请包围曝光测试", "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films"));
+        f.add(new Film(id("CineStill", "800T"), "CineStill", "800T", 800, CINE, Kind.POWER, 1.3, 1.0, 0,
+                Double.MAX_VALUE, null, null, "t^1.3 为估算值，请包围曝光，可能偏色",
+                "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films", false));
+        f.add(none("Harman", "Phoenix 125", 125, NEGATIVE, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1973/product/2277/"));
+        f.add(power("Harman", "Phoenix II 200", 200, NEGATIVE, 1.31, 1.0 / 10000, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1968/product/2208/"));
+        f.add(none("Harman", "RED 125", 125, NEGATIVE, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1965/product/2170/"));
+        f.add(power("Harman", "Switch Azure 125", 125, NEGATIVE, 1.31, 1.0 / 10000, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1969/product/2229/"));
+        f.add(none("Lomography", "Color Negative 100", 100, NEGATIVE, "", LOMO_COLOR));
+        f.add(none("Lomography", "Color Negative 400", 400, NEGATIVE, "", LOMO_COLOR));
+        f.add(none("Lomography", "Color Negative 800", 800, NEGATIVE, "", LOMO_COLOR));
+
+        // Motion picture
+        f.add(none("Kodak", "Vision3 50D", 50, CINE, "需去除防光晕层后冲洗", null));
+        f.add(none("Kodak", "Vision3 250D", 250, CINE, "需去除防光晕层后冲洗", null));
+        f.add(none("Kodak", "Vision3 200T", 200, CINE, "灯光型；需去除防光晕层后冲洗", null));
+        f.add(none("Kodak", "Vision3 500T", 500, CINE, "灯光型；需去除防光晕层后冲洗", null));
+
+        // Kodak black and white
+        f.add(new Film(id("Kodak", "Tri-X 400"), "Kodak", "Tri-X 400", 400, BW, Kind.TABLE, 1, 1, 0.001, 100,
+                new double[]{0.1, 1, 10, 100}, new double[]{0.1, 2, 50, 1200},
+                "长曝光同时需要调整显影", "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/f4017_TriX.pdf", false));
+        f.add(range("Kodak", "T-MAX 100", 100, BW, 0.001, 0.1, "其余曝光时间请查厂商曝光与显影表",
+                "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/f4016_TMax_100.pdf"));
+        f.add(range("Kodak", "T-MAX 400", 400, BW, 1.0 / 10000, 1, "更长曝光请查厂商曝光与显影表",
+                "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/f4043_TMax_400.pdf"));
+
+        // Ilford, Kentmere
+        f.add(power("Ilford", "HP5 Plus 400", 400, BW, 1.31, 0, "", ILFORD));
+        f.add(power("Ilford", "FP4 Plus 125", 125, BW, 1.26, 0, "", ILFORD));
+        f.add(power("Ilford", "Pan F Plus 50", 50, BW, 1.33, 0, "", ILFORD));
+        f.add(power("Ilford", "Delta 100", 100, BW, 1.26, 0, "", ILFORD));
+        f.add(power("Ilford", "Delta 400", 400, BW, 1.41, 0, "", ILFORD));
+        f.add(power("Ilford", "Delta 3200", 3200, BW, 1.33, 0, "", ILFORD));
+        f.add(power("Ilford", "XP2 Super 400", 400, BW, 1.31, 0, "", ILFORD));
+        f.add(power("Ilford", "SFX 200", 200, BW, 1.43, 0, "", ILFORD));
+        f.add(power("Ilford", "Ortho Plus 80", 80, BW, 1.25, 0, "", ILFORD));
+        f.add(power("Kentmere", "Pan 100", 100, BW, 1.26, 0, "", ILFORD));
+        f.add(power("Kentmere", "Pan 200", 200, BW, 1.26, 1.0 / 10000, "", "https://www.ilfordphoto.com/wp/wp-content/uploads/2025/05/KENTMERE-PAN-200-260325.pdf"));
+        f.add(power("Kentmere", "Pan 400", 400, BW, 1.30, 0, "", ILFORD));
+
+        // Fujifilm black and white
+        f.add(range("Fujifilm", "Acros II", 100, BW, 0, 119.9, "120 秒及以上请查厂商光圈补偿",
+                "https://asset.fujifilm.com/www/us/files/2020-08/73080443d0289b1a7b116add14a9bdfc/films_neopan100acros2_135_01_0.pdf"));
+
+        // Foma
+        String foma = "1/2 秒以上请查厂商曝光表";
+        f.add(range("Foma", "Fomapan 100", 100, BW, 0.001, 0.5, foma, "https://www.foma.cz/en/fomapan-100"));
+        f.add(range("Foma", "Fomapan 200", 200, BW, 0.001, 0.5, foma, "https://www.foma.cz/en/fomapan-200"));
+        f.add(range("Foma", "Fomapan 400", 400, BW, 0.001, 0.5, foma, "https://www.foma.cz/en/fomapan-400"));
+        f.add(range("Foma", "Retropan 320", 320, BW, 0.001, 0.5, foma, "https://www.foma.cz/en/retropan320"));
+        f.add(range("Foma", "Ortho 400", 400, BW, 0.001, 0.5, foma, "https://www.foma.cz/en/fomaortho"));
+        f.add(none("Foma", "Fomapan R 100", 100, BW, "黑白反转片", "https://www.foma.cz/en/fomapan-R-100"));
+
+        // Rollei, Agfa, Adox and others
+        f.add(none("Rollei", "RPX 25", 25, BW, "", "https://www.rolleianalog.com/products/rollei-rpx-25/?lang=en"));
+        f.add(none("Rollei", "RPX 100", 100, BW, "", "https://www.rolleianalog.com/products/rollei-rpx-100/?lang=en"));
+        f.add(none("Rollei", "RPX 400", 400, BW, "", "https://www.rolleianalog.com/products/rollei-rpx-400/?lang=en"));
+        f.add(none("Rollei", "Retro 80S", 80, BW, "", "https://www.rolleianalog.com/products/rollei-retro-80s/?lang=en"));
+        f.add(none("Rollei", "Retro 400S", 400, BW, "", "https://www.rolleianalog.com/products/rollei-retro-400s/?lang=en"));
+        f.add(none("Rollei", "Superpan 200", 200, BW, "", "https://www.rolleianalog.com/products/rollei-superpan-200/?lang=en"));
+        f.add(none("Rollei", "Infrared 400", 400, BW, "", "https://www.rolleianalog.com/rollei-infrared/?lang=en"));
+        f.add(none("Rollei", "Ortho 25 Plus", 25, BW, "", "https://www.rolleianalog.com/products/rollei-ortho-25-plus/?lang=en"));
+        f.add(none("AgfaPhoto", "APX 100", 100, BW, "", null));
+        f.add(none("AgfaPhoto", "APX 400", 400, BW, "", null));
+        f.add(none("Adox", "CHS 100 II", 100, BW, "", null));
+        f.add(none("Adox", "Silvermax 100", 100, BW, "", null));
+        f.add(none("CineStill", "BwXX", 250, BW, "", "https://help.cinestillfilm.com/hc/en-us/articles/360025489552-What-is-CineStill-BwXX-and-what-EI-ISO-should-I-rate-it-at"));
+        f.add(none("Lomography", "Earl Grey 100", 100, BW, "", LOMO_BW));
+        f.add(none("Lomography", "Lady Grey 400", 400, BW, "", LOMO_BW));
+        f.add(none("Lomography", "Potsdam Kino 100", 100, BW, "", LOMO_BW));
+        f.add(none("Lomography", "Berlin Kino 400", 400, BW, "", LOMO_BW));
+        f.add(none("Ferrania", "P30", 80, BW, "", null));
+        f.add(none("Shanghai", "GP3 100", 100, BW, "", null));
+        catalogue = Collections.unmodifiableList(f);
+        return catalogue;
+    }
+
+    public static Film byId(String id, List<Film> customFilms) {
+        if (id == null) return null;
+        for (Film f : catalogue()) if (f.id.equals(id)) return f;
+        if (customFilms != null) for (Film f : customFilms) if (f.id.equals(id)) return f;
+        return null;
+    }
+}

@@ -4,11 +4,15 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
 
-/** Draws the metering area over the preview and lets the user move it by tapping. */
+/**
+ * Draws the film frame lines, the metering pattern and the metering points over the preview, and reports taps.
+ * All coordinates are normalized to the view (0..1).
+ */
 final class SpotOverlay extends View {
     interface Listener {
         void onSpotMoved(float x, float y);
@@ -17,30 +21,43 @@ final class SpotOverlay extends View {
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint thin = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint frameLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint guide = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dim = new Paint();
+    private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint labelShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private RectF region = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
+    private RectF frame = new RectF(0f, 0f, 1f, 1f);
+    private boolean thirds;
     private int mode = MeterEngine.METER_SPOT;
     private float[] pointX = new float[0];
     private float[] pointY = new float[0];
     private String[] pointLabels = new String[0];
     private int[] pointColors = new int[0];
     private float pointRadius = 0.05f;
-    private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint labelShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Listener listener;
 
     SpotOverlay(Context context) {
         super(context);
+        float density = context.getResources().getDisplayMetrics().density;
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(4f);
+        stroke.setStrokeWidth(2 * density);
         stroke.setColor(Color.rgb(255, 196, 0));
         shadow.setStyle(Paint.Style.STROKE);
-        shadow.setStrokeWidth(8f);
+        shadow.setStrokeWidth(4 * density);
         shadow.setColor(Color.argb(120, 0, 0, 0));
         thin.setStyle(Paint.Style.STROKE);
-        thin.setStrokeWidth(2f);
-        thin.setColor(Color.argb(110, 255, 196, 0));
-        float density = context.getResources().getDisplayMetrics().density;
-        label.setTextSize(14 * density);
+        thin.setStrokeWidth(1 * density);
+        thin.setColor(Color.argb(120, 255, 196, 0));
+        frameLine.setStyle(Paint.Style.STROKE);
+        frameLine.setStrokeWidth(1.5f * density);
+        frameLine.setColor(Color.argb(230, 255, 255, 255));
+        guide.setStyle(Paint.Style.STROKE);
+        guide.setStrokeWidth(1 * density);
+        guide.setColor(Color.argb(110, 255, 255, 255));
+        dim.setColor(Color.argb(140, 0, 0, 0));
+        label.setTextSize(13 * density);
         label.setFakeBoldText(true);
         labelShadow.set(label);
         labelShadow.setStyle(Paint.Style.STROKE);
@@ -52,13 +69,21 @@ final class SpotOverlay extends View {
         listener = l;
     }
 
+    /** Metering area (single spot) and metering pattern. */
     void setRegion(RectF r, int meteringMode) {
         region = new RectF(r);
         mode = meteringMode;
         invalidate();
     }
 
-    /** Points (normalized display coordinates) for multi-spot and auto-zone, with labels and colours. */
+    /** The film frame within the view, and whether to draw rule-of-thirds guides inside it. */
+    void setFrame(RectF f, boolean showThirds) {
+        frame = new RectF(f);
+        thirds = showThirds;
+        invalidate();
+    }
+
+    /** Points for multi-spot and auto-zone, with labels and colours. */
     void setPoints(float[] xs, float[] ys, String[] labels, int[] colors, float radiusOfWidth) {
         pointX = xs;
         pointY = ys;
@@ -72,6 +97,22 @@ final class SpotOverlay extends View {
     protected void onDraw(Canvas canvas) {
         float w = getWidth();
         float h = getHeight();
+        RectF f = new RectF(frame.left * w, frame.top * h, frame.right * w, frame.bottom * h);
+
+        // Outside the film frame: darkened, so the frame reads as the picture.
+        Path outside = new Path();
+        outside.setFillType(Path.FillType.EVEN_ODD);
+        outside.addRect(0, 0, w, h, Path.Direction.CW);
+        outside.addRect(f, Path.Direction.CW);
+        canvas.drawPath(outside, dim);
+        canvas.drawRect(f, frameLine);
+        if (thirds) {
+            for (int i = 1; i < 3; i++) {
+                canvas.drawLine(f.left + f.width() * i / 3, f.top, f.left + f.width() * i / 3, f.bottom, guide);
+                canvas.drawLine(f.left, f.top + f.height() * i / 3, f.right, f.top + f.height() * i / 3, guide);
+            }
+        }
+
         if (mode == MeterEngine.METER_MULTI || mode == MeterEngine.METER_AUTO_ZONE) {
             float radius = pointRadius * w;
             Paint ring = new Paint(stroke);
@@ -91,20 +132,19 @@ final class SpotOverlay extends View {
             }
             return;
         }
-        if (mode != MeterEngine.METER_SPOT) {
-            RectF frame = new RectF(6, 6, w - 6, h - 6);
-            canvas.drawRect(frame, shadow);
-            canvas.drawRect(frame, stroke);
-            if (mode == MeterEngine.METER_MATRIX) {
-                for (int i = 1; i < 5; i++) {
-                    canvas.drawLine(w * i / 5f, 6, w * i / 5f, h - 6, thin);
-                    canvas.drawLine(6, h * i / 5f, w - 6, h * i / 5f, thin);
-                }
-            } else if (mode == MeterEngine.METER_CENTER) {
-                canvas.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 3f, thin);
+        if (mode == MeterEngine.METER_MATRIX) {
+            for (int i = 1; i < 5; i++) {
+                canvas.drawLine(f.left + f.width() * i / 5, f.top, f.left + f.width() * i / 5, f.bottom, thin);
+                canvas.drawLine(f.left, f.top + f.height() * i / 5, f.right, f.top + f.height() * i / 5, thin);
             }
             return;
         }
+        if (mode == MeterEngine.METER_CENTER) {
+            canvas.drawCircle(f.centerX(), f.centerY(), Math.min(f.width(), f.height()) / 3f, thin);
+            return;
+        }
+        if (mode != MeterEngine.METER_SPOT) return; // average and highlight use the whole frame
+
         RectF r = new RectF(region.left * w, region.top * h, region.right * w, region.bottom * h);
         float cx = r.centerX();
         float cy = r.centerY();

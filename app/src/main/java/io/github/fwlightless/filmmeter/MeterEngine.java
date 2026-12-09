@@ -78,7 +78,7 @@ final class MeterEngine {
     private static final long RAW_WATCHDOG_MS = 3000;
 
     interface Listener {
-        void onEngineReady(String cameraId, String engineKey, String label, double aperture);
+        void onEngineReady(String cameraId, String engineKey, String label, double aperture, double equivalentFocal);
 
         void onReading(Reading reading);
 
@@ -155,6 +155,8 @@ final class MeterEngine {
     private volatile double flickerHalfPeriod = 1.0 / 120;
     private volatile int meteringMode = METER_SPOT;
     private volatile RectF[] points = new RectF[0];
+    /** The part of the frame that is shown (focal-length crop), in normalized display coordinates. */
+    private volatile RectF frameRegion = new RectF(0f, 0f, 1f, 1f);
     private volatile double reference = Double.NaN;
 
     // Camera state (camera thread only).
@@ -273,6 +275,12 @@ final class MeterEngine {
         RectF[] copy = new RectF[regions.size()];
         for (int i = 0; i < copy.length; i++) copy[i] = new RectF(regions.get(i));
         points = copy;
+        Handler h = handler;
+        if (h != null) h.post(this::resetAverage);
+    }
+
+    void setFrameRegion(RectF region) {
+        frameRegion = new RectF(region);
         Handler h = handler;
         if (h != null) h.post(this::resetAverage);
     }
@@ -642,7 +650,7 @@ final class MeterEngine {
             return stat;
         }
         RectF region = calibrating ? CALIBRATION_REGION
-                : (pattern == METER_SPOT ? displayRegion : new RectF(0f, 0f, 1f, 1f));
+                : (pattern == METER_SPOT ? displayRegion : frameRegion);
         Rect rect = mapRegion(region, sensorOrientation, w, h);
         if (pattern == METER_SPOT) return stat(image, rect, 1, 1, false);
         if (pattern == METER_AUTO_ZONE) return stat(image, rect, AUTO_GRID, AUTO_GRID, false);
@@ -1006,8 +1014,12 @@ final class MeterEngine {
             py = new float[picks.length];
             for (int i = 0; i < picks.length; i++) {
                 signals[i] = zones[picks[i]];
-                float[] centre = displayPointOfCell(picks[i] % stat.zoneCols, picks[i] / stat.zoneCols,
-                        stat.zoneCols, stat.zoneRows);
+                double[] a = stat.area != null ? stat.area : new double[]{0, 0, 1, 1};
+                int col = picks[i] % stat.zoneCols;
+                int row = picks[i] / stat.zoneCols;
+                float[] centre = displayPointOfSensor(
+                        (float) (a[0] + (col + 0.5) / stat.zoneCols * (a[2] - a[0])),
+                        (float) (a[1] + (row + 0.5) / stat.zoneRows * (a[3] - a[1])));
                 px[i] = centre[0];
                 py[i] = centre[1];
             }
@@ -1085,10 +1097,8 @@ final class MeterEngine {
         publish(reading, false);
     }
 
-    /** Centre of zone (col, row) of a sensor-oriented grid, in normalized display coordinates. */
-    private float[] displayPointOfCell(int col, int row, int cols, int rows) {
-        float x = (col + 0.5f) / cols;
-        float y = (row + 0.5f) / rows;
+    /** A normalized sensor position in normalized display coordinates. */
+    private float[] displayPointOfSensor(float x, float y) {
         switch (((sensorOrientation % 360) + 360) % 360) {
             case 90:
                 return new float[]{1f - y, x};
@@ -1223,7 +1233,19 @@ final class MeterEngine {
         final String key = engineKey();
         final String label = engineLabel();
         final double n = aperture;
-        mainHandler.post(() -> listener.onEngineReady(id, key, label, n));
+        final double eq = equivalentFocal();
+        mainHandler.post(() -> listener.onEngineReady(id, key, label, n, eq));
+    }
+
+    /** 35 mm equivalent focal length of the phone camera, or 24 when the phone does not say. */
+    private double equivalentFocal() {
+        float[] focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        android.util.SizeF size = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        if (focals == null || focals.length == 0 || size == null) return 24;
+        double diag = Math.hypot(size.getWidth(), size.getHeight());
+        if (!(diag > 0)) return 24;
+        double eq = focals[0] * CameraProfile.FULL_FRAME_DIAGONAL / diag;
+        return eq > 8 && eq < 200 ? eq : 24;
     }
 
     private void postError(String message) {

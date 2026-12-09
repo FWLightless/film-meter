@@ -336,6 +336,184 @@ public final class ExposureMath {
         return hi - lo;
     }
 
+    // ---------------------------------------------------------------------------------------------------------
+    // Full / half / third stop scales for cameras and lenses
+
+    public static final int STEP_FULL = 1;
+    public static final int STEP_HALF = 2;
+    public static final int STEP_THIRD = 3;
+
+    private static final String[] HALF_SHUTTER_NAMES = {
+            "1/8000", "1/6000", "1/4000", "1/3000", "1/2000", "1/1500", "1/1000", "1/750", "1/500", "1/350",
+            "1/250", "1/180", "1/125", "1/90", "1/60", "1/45", "1/30", "1/20", "1/15", "1/10", "1/8", "1/6",
+            "1/4", "1/3", "1/2", "0.7\"", "1\"", "1.5\"", "2\"", "3\"", "4\"", "6\"", "8\"", "12\"", "15\"",
+            "20\"", "30\"", "45\"", "60\""
+    };
+    private static final String[] HALF_APERTURE_NAMES = {
+            "1.0", "1.2", "1.4", "1.7", "2", "2.4", "2.8", "3.3", "4", "4.8", "5.6", "6.7", "8", "9.5", "11", "13",
+            "16", "19", "22", "27", "32", "38", "45", "54", "64"
+    };
+
+    /** An ordered list of settings (shortest shutter or widest aperture first) with their markings. */
+    public static final class Scale {
+        public final double[] values;
+        public final String[] names;
+        /** Whether each entry is a full stop (drawn larger). */
+        public final boolean[] full;
+
+        Scale(double[] values, String[] names, boolean[] full) {
+            this.values = values;
+            this.names = names;
+            this.full = full;
+        }
+
+        public int size() {
+            return values.length;
+        }
+
+        /** Index of the entry nearest to [v] in stops. */
+        public int nearest(double v) {
+            int best = 0;
+            double bestDiff = Double.MAX_VALUE;
+            for (int i = 0; i < values.length; i++) {
+                double d = Math.abs(log2(values[i] / v));
+                if (d < bestDiff) {
+                    bestDiff = d;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        /** Entries from [lo] to [hi] inclusive (by value, tolerant of marking rounding). */
+        public Scale between(double lo, double hi) {
+            double a = Math.min(lo, hi) / Math.pow(2, 1.0 / 12);
+            double b = Math.max(lo, hi) * Math.pow(2, 1.0 / 12);
+            int n = 0;
+            for (double v : values) if (v >= a && v <= b) n++;
+            double[] vs = new double[n];
+            String[] ns = new String[n];
+            boolean[] fs = new boolean[n];
+            int k = 0;
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] >= a && values[i] <= b) {
+                    vs[k] = values[i];
+                    ns[k] = names[i];
+                    fs[k] = full[i];
+                    k++;
+                }
+            }
+            return new Scale(vs, ns, fs);
+        }
+    }
+
+    public static Scale shutterScale(int step) {
+        if (step == STEP_HALF) {
+            int n = HALF_SHUTTER_NAMES.length;
+            double[] v = new double[n];
+            boolean[] f = new boolean[n];
+            for (int j = 0; j < n; j++) {
+                v[j] = Math.pow(2, (j - 26) / 2.0);
+                f[j] = j % 2 == 0;
+            }
+            return new Scale(v, HALF_SHUTTER_NAMES.clone(), f);
+        }
+        java.util.List<Double> vs = new java.util.ArrayList<>();
+        java.util.List<String> ns = new java.util.ArrayList<>();
+        java.util.List<Boolean> fs = new java.util.ArrayList<>();
+        for (int i = 0; i < SHUTTER_NAMES.length; i++) {
+            boolean isFull = isFullStopShutter(i);
+            if (step == STEP_FULL && !isFull) continue;
+            vs.add(shutterSeconds(i));
+            ns.add(SHUTTER_NAMES[i]);
+            fs.add(isFull);
+        }
+        return toScale(vs, ns, fs);
+    }
+
+    public static Scale apertureScale(int step) {
+        if (step == STEP_HALF) {
+            int n = HALF_APERTURE_NAMES.length;
+            double[] v = new double[n];
+            boolean[] f = new boolean[n];
+            for (int j = 0; j < n; j++) {
+                v[j] = Math.pow(2, j / 4.0);
+                f[j] = j % 2 == 0;
+            }
+            return new Scale(v, HALF_APERTURE_NAMES.clone(), f);
+        }
+        java.util.List<Double> vs = new java.util.ArrayList<>();
+        java.util.List<String> ns = new java.util.ArrayList<>();
+        java.util.List<Boolean> fs = new java.util.ArrayList<>();
+        for (int i = 0; i < APERTURE_NAMES.length; i++) {
+            boolean isFull = i % 3 == 0;
+            if (step == STEP_FULL && !isFull) continue;
+            vs.add(apertureValue(i));
+            ns.add(APERTURE_NAMES[i]);
+            fs.add(isFull);
+        }
+        return toScale(vs, ns, fs);
+    }
+
+    private static Scale toScale(java.util.List<Double> vs, java.util.List<String> ns, java.util.List<Boolean> fs) {
+        double[] v = new double[vs.size()];
+        boolean[] f = new boolean[vs.size()];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = vs.get(i);
+            f[i] = fs.get(i);
+        }
+        return new Scale(v, ns.toArray(new String[0]), f);
+    }
+
+    /** "1/250", "4\"", "2m 17s", "1h 05m". */
+    public static String formatDuration(double seconds) {
+        if (!(seconds > 0) || Double.isInfinite(seconds)) return "—";
+        if (seconds < 0.95) return String.format(Locale.US, "1/%.0f", 1 / seconds);
+        if (seconds < 60) {
+            return seconds < 10 ? String.format(Locale.US, "%.1fs", seconds).replace(".0s", "s")
+                    : String.format(Locale.US, "%.0fs", seconds);
+        }
+        long s = Math.round(seconds);
+        if (s < 3600) return String.format(Locale.US, "%dm %02ds", s / 60, s % 60);
+        return String.format(Locale.US, "%dh %02dm", s / 3600, (s % 3600) / 60);
+    }
+
+    /** A deviation in stops as a short tag: "+⅓", "−½", "" when under 1/12 stop. */
+    public static String stopTag(double stops) {
+        double sixths = Math.round(stops * 6);
+        if (sixths == 0) return "";
+        String sign = sixths > 0 ? "+" : "−";
+        double a = Math.abs(sixths) / 6.0;
+        int whole = (int) Math.floor(a + 1e-9);
+        double frac = a - whole;
+        String f;
+        if (Math.abs(frac) < 1e-6) f = "";
+        else if (Math.abs(frac - 1.0 / 6) < 1e-6) f = "⅙";
+        else if (Math.abs(frac - 1.0 / 3) < 1e-6) f = "⅓";
+        else if (Math.abs(frac - 0.5) < 1e-6) f = "½";
+        else if (Math.abs(frac - 2.0 / 3) < 1e-6) f = "⅔";
+        else f = "⅚";
+        return sign + (whole > 0 ? String.valueOf(whole) : "") + f;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // Framing
+
+    /** The phone frame in portrait, expressed as a 4:3 frame with a full-frame diagonal (mm). */
+    public static final double PHONE_SHORT_MM = 43.27 * 0.6;
+    public static final double PHONE_LONG_MM = 43.27 * 0.8;
+
+    /**
+     * Size of a film frame ([filmWidth] x [filmHeight] mm, as it should appear on screen) behind a lens of
+     * [lensFocal] mm, as fractions of the phone's portrait frame width and height, given the phone camera's
+     * 35 mm equivalent focal length [phoneEq].
+     */
+    public static double[] frameFraction(double filmWidth, double filmHeight, double lensFocal, double phoneEq) {
+        double w = (filmWidth / lensFocal) / (PHONE_SHORT_MM / phoneEq);
+        double h = (filmHeight / lensFocal) / (PHONE_LONG_MM / phoneEq);
+        return new double[]{w, h};
+    }
+
     public static double median(double[] v) {
         double[] c = v.clone();
         java.util.Arrays.sort(c);
