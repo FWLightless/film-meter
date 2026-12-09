@@ -296,8 +296,8 @@ public final class ExposureMath {
             value[n] = Math.max(z, 1e-6);
             // Centre weighting, fitted to a Sony ZV-E10 II in multi-segment metering: in a door with bright
             // glass panels Sony read brighter than even a plain mean of the whole frame, which only weighting
-            // the middle of the frame can give. Weight 1 at the centre, 0.71 one zone out, 0.25 at the edge
-            // midpoints and 0.06 in the corners.
+            // the middle of the frame can give. Weight 1 at the centre, 0.61 one zone out, 0.14 at the edge
+            // midpoints and 0.02 in the corners.
             double dx = side > 1 ? ((i % side) - (side - 1) / 2.0) / ((side - 1) / 2.0) : 0;
             double dy = side > 1 ? ((i / side) - (side - 1) / 2.0) / ((side - 1) / 2.0) : 0;
             weight[n] = Math.exp(-(dx * dx + dy * dy) / (2 * MATRIX_SIGMA * MATRIX_SIGMA));
@@ -311,7 +311,7 @@ public final class ExposureMath {
         // No zones are dropped by rank: with unequal weights, which zone is dropped switches as the phone moves
         // and the reading jumped. Zones far from the log mean instead fade out smoothly (a zone crossing a hard
         // limit made the reading jump the same way): bright zones count fully to 3 stops above the
-        // mean and fade out by 5, dark zones fade from 2 to 4 under. The kept zones are averaged with a power
+        // mean and fade out by 5, dark zones fade from 1.5 to 3.5 under. The kept zones are averaged with a power
         // of MATRIX_POWER, between a mean in stops (0) and a plain mean (1).
         double sum = 0;
         double wsum = 0;
@@ -324,15 +324,15 @@ public final class ExposureMath {
         return Math.pow(sum / wsum, 1 / MATRIX_POWER);
     }
 
-    static final double MATRIX_POWER = 0.75;
+    static final double MATRIX_POWER = 0.8;
     /** Width of the matrix centre weighting, in half-frames (the edge zones sit at 1). */
-    static final double MATRIX_SIGMA = 0.6;
+    static final double MATRIX_SIGMA = 0.5;
 
-    /** Weight of a zone [stops] from the log mean: 1 from -2 to +3, falling smoothly (cosine) to 0 at -4 / +5. */
+    /** Weight of a zone [stops] from the log mean: 1 from -1.5 to +3, falling smoothly (cosine) to 0 at -3.5 / +5. */
     static double outlierWeight(double stops) {
         double x;
         if (stops > 3) x = (stops - 3) / 2;
-        else if (stops < -2) x = (-2 - stops) / 2;
+        else if (stops < -1.5) x = (-1.5 - stops) / 2;
         else return 1;
         if (x >= 1) return 0;
         return 0.5 * (1 + Math.cos(Math.PI * x));

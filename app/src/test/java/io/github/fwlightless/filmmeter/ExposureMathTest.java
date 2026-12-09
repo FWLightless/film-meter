@@ -165,7 +165,9 @@ public class ExposureMathTest {
         double avgSwing = Math.abs(ExposureMath.log2(ExposureMath.averageSignal(a) / ExposureMath.averageSignal(b)));
         double matSwing = Math.abs(ExposureMath.log2(ExposureMath.matrixSignal(a) / ExposureMath.matrixSignal(b)));
         assertTrue("average swing " + avgSwing, avgSwing < 0.3);
-        assertTrue("matrix swing " + matSwing, matSwing < 0.5);
+        // Zone 12 is the centre zone, which the matrix weights most, so a whole zone flipping by 4 stops moves it
+        // more; in practice zone means change gradually as the phone moves (see matrixHasNoJumpsAsAZoneBrightens).
+        assertTrue("matrix swing " + matSwing, matSwing < 0.6);
     }
 
     @Test
@@ -216,6 +218,14 @@ public class ExposureMathTest {
         double door = matrixEv(4.3, 8.6, 8.2, 9.7, 8.0, 4.4, 9.1, 8.3, 10.3, 8.8, 4.4, 8.4, 8.0, 8.8, 8.0,
                 4.4, 8.3, 7.8, 8.6, 7.7, 4.4, 4.9, 4.5, 4.7, 4.5);
         assertEquals(8.61, door, 0.5);
+        // Bedroom facing two windows with open shutters: 1/500 = EV100 10.9.
+        double bedroom = matrixEv(10.5, 11.8, 11.8, 12.6, 10.9, 10.6, 12.6, 11.8, 13.5, 11.8, 8.4, 10.0, 10.2, 10.4,
+                9.6, 8.4, 9.7, 8.9, 9.1, 9.4, 7.2, 8.5, 8.2, 7.8, 7.9);
+        assertEquals(10.94, bedroom, 0.3);
+        // Street with a row of sky along the top: 1/400 = EV100 10.6.
+        double street = matrixEv(13.8, 13.8, 13.9, 14.1, 14.2, 10.5, 10.2, 10.2, 10.4, 12.1, 10.4, 10.0, 9.9, 10.3,
+                9.7, 9.4, 9.4, 9.8, 9.2, 9.2, 9.9, 9.8, 9.8, 9.7, 9.8);
+        assertEquals(10.61, street, 0.3);
     }
 
     @Test
