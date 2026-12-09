@@ -72,13 +72,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final int AMBER = Color.rgb(255, 196, 0);
     private static final int RED = Color.rgb(255, 90, 80);
 
-    // Type scale (sp)
-    private static final float T_SCALE = 22;
-    private static final float T_SCALE_MINOR = 13;
-    private static final float T_CHIP = 18;
-    private static final float T_BODY = 18;
-    private static final float T_TITLE = 26;
-    private static final float T_SMALL = 14;
+    // Type scale (dp, fixed: does not grow with the system font size)
+    private static final float T_SCALE = 17;
+    private static final float T_SCALE_MINOR = 11;
+    private static final float T_BOX = 12;
+    private static final float T_CHIP = 15;
+    private static final float T_BODY = 14;
+    private static final float T_TITLE = 20;
+    private static final float T_SMALL = 11;
+    private static final float T_WHEEL = 18;
+    private static final float T_LABEL = 13;
 
     /** Share of the scale's width taken by the light shutter column. */
     private static final float SCALE_SPLIT = 0.58f;
@@ -346,7 +349,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         // ---- Panel
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(12), dp(12), dp(12), dp(10));
+        panel.setPadding(dp(10), dp(10), dp(10), dp(8));
 
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
@@ -358,7 +361,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         });
         filmChip = chip("胶卷", v -> showFilmPage());
         chips.addView(settingsChip, chipParams(1f));
-        chips.addView(modeChip, chipParams(1.15f));
+        chips.addView(modeChip, chipParams(1f));
         chips.addView(filmChip, chipParams(1f));
         panel.addView(chips);
 
@@ -373,7 +376,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
         });
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        vp.setMargins(0, dp(12), 0, dp(12));
+        vp.setMargins(0, dp(10), 0, dp(10));
         panel.addView(viewer, vp);
 
         AspectFrame preview = new AspectFrame(this);
@@ -392,8 +395,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout tools = new LinearLayout(this);
         tools.setOrientation(LinearLayout.HORIZONTAL);
         tools.setGravity(Gravity.CENTER_VERTICAL);
-        tools.setPadding(dp(12), dp(8), dp(6), dp(4));
-        formatText = text("", T_BODY, INK);
+        tools.setPadding(dp(10), dp(6), dp(4), dp(2));
+        formatText = text("", T_LABEL, INK);
         formatText.setSingleLine(true);
         formatText.setEllipsize(TextUtils.TruncateAt.END);
         formatText.setOnClickListener(v -> showFormatPage());
@@ -415,13 +418,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             refreshAll();
             Toast.makeText(this, live ? "实时：刻度跟随读数" : "锁定：点「测光」更新读数", Toast.LENGTH_SHORT).show();
         });
-        tools.addView(formatText, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(dp(96), dp(44));
-        pillParams.setMargins(dp(4), 0, dp(2), 0);
+        formatText.setGravity(Gravity.CENTER_VERTICAL);
+        tools.addView(formatText, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(dp(58), dp(30));
+        pillParams.setMargins(dp(2), 0, dp(2), 0);
         tools.addView(focalPill, pillParams);
-        tools.addView(gridIcon, new LinearLayout.LayoutParams(dp(40), dp(44)));
-        tools.addView(rotate, new LinearLayout.LayoutParams(dp(40), dp(44)));
-        tools.addView(lockIcon, new LinearLayout.LayoutParams(dp(40), dp(44)));
+        tools.addView(gridIcon, new LinearLayout.LayoutParams(dp(30), dp(34)));
+        tools.addView(rotate, new LinearLayout.LayoutParams(dp(30), dp(34)));
+        tools.addView(lockIcon, new LinearLayout.LayoutParams(dp(30), dp(34)));
         viewer.addView(tools);
 
         LinearLayout measure = new LinearLayout(this);
@@ -436,6 +440,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         measureStatus = text("", T_SMALL, MUTED_INK);
         measureStatus.setGravity(Gravity.CENTER);
         measureStatus.setMaxLines(3);
+        measureStatus.setPadding(0, dp(4), 0, 0);
         measure.addView(measureTitle);
         measure.addView(measureStatus);
         viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -460,12 +465,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         FrameLayout rest = new FrameLayout(this);
         View highlight = new View(this);
         highlight.setBackground(round(TAN_SOFT, 22));
-        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44),
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38),
                 Gravity.CENTER_VERTICAL);
         hp.setMargins(dp(6), 0, dp(6), 0);
         rest.addView(highlight, hp);
         band.addView(rest, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3f));
-        wheels.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(156)));
+        wheels.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
 
         LinearLayout pickers = new LinearLayout(this);
         pickers.setOrientation(LinearLayout.HORIZONTAL);
@@ -502,35 +507,35 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             save();
             refreshReading();
         });
-        pickers.addView(evWheel, new LinearLayout.LayoutParams(0, dp(156), 0.8f));
-        pickers.addView(isoWheel, new LinearLayout.LayoutParams(0, dp(156), 1f));
-        pickers.addView(compWheel, new LinearLayout.LayoutParams(0, dp(156), 1f));
-        pickers.addView(filterWheel, new LinearLayout.LayoutParams(0, dp(156), 1f));
-        wheels.addView(pickers, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(156)));
-        panel.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(156)));
+        pickers.addView(evWheel, new LinearLayout.LayoutParams(0, dp(132), 0.8f));
+        pickers.addView(isoWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
+        pickers.addView(compWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
+        pickers.addView(filterWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
+        wheels.addView(pickers, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
+        panel.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
 
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.HORIZONTAL);
-        labels.setPadding(0, dp(8), 0, 0);
+        labels.setPadding(0, dp(6), 0, 0);
         isoLock = new IconView(this, IconView.LOCK_OPEN, MUTED);
         compLock = new IconView(this, IconView.LOCK_OPEN, MUTED);
         filterLock = new IconView(this, IconView.LOCK_OPEN, MUTED);
-        labels.addView(wheelLabel("EV100", null, null), new LinearLayout.LayoutParams(0, dp(36), 0.8f));
+        labels.addView(wheelLabel("EV100", null, null), new LinearLayout.LayoutParams(0, dp(26), 0.8f));
         labels.addView(wheelLabel("ISO", isoLock, v -> {
             isoLocked = !isoLocked;
             save();
             refreshAll();
-        }), new LinearLayout.LayoutParams(0, dp(36), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(26), 1f));
         labels.addView(wheelLabel("补偿", compLock, v -> {
             compLocked = !compLocked;
             save();
             refreshAll();
-        }), new LinearLayout.LayoutParams(0, dp(36), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(26), 1f));
         labels.addView(wheelLabel("滤镜", filterLock, v -> {
             filterLocked = !filterLocked;
             save();
             refreshAll();
-        }), new LinearLayout.LayoutParams(0, dp(36), 1f));
+        }), new LinearLayout.LayoutParams(0, dp(26), 1f));
         panel.addView(labels);
 
         panelView = panel;
@@ -543,7 +548,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     /** Puts the scale on the left (right-handed use) or the right (left-handed use). */
     private void arrangeSides() {
         root.removeAllViews();
-        int scaleWidth = Math.round(getResources().getDisplayMetrics().widthPixels * 0.33f);
+        int scaleWidth = Math.round(getResources().getDisplayMetrics().widthPixels * 0.30f);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(scaleWidth, ViewGroup.LayoutParams.MATCH_PARENT);
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
         scaleRows.setBackground(splitBackground(leftHand));
@@ -632,18 +637,18 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             float w = getWidth();
             float h = getHeight();
             canvas.drawRoundRect(new RectF(0, 0, w, h), h / 2, h / 2, pill);
-            float spacing = dp(16);
+            float spacing = dp(11);
             // Dots scroll with the focal length (log scale), like a lens barrel.
             float offset = (float) (ExposureMath.log2(focalMm) * dp(60)) % spacing;
             canvas.save();
             canvas.clipRect(h / 3, 0, w - h / 3, h);
             for (float x = -spacing; x < w + spacing; x += spacing) {
-                canvas.drawCircle(x - offset, h / 2, dp(2), dot);
+                canvas.drawCircle(x - offset, h / 2, dp(1.5f), dot);
             }
             canvas.restore();
             canvas.drawCircle(w / 2, h / 2, h * 0.36f, knob);
             dot.setColor(INK);
-            canvas.drawCircle(w / 2, h / 2, dp(3), dot);
+            canvas.drawCircle(w / 2, h / 2, dp(2), dot);
             dot.setColor(Color.rgb(110, 110, 110));
         }
 
@@ -682,7 +687,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextColor(color);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sp);
         t.setIncludeFontPadding(false);
         return t;
     }
@@ -692,14 +697,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(dp(12), 0, dp(12), 0);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), round(CHIP, 28), null));
+        t.setPadding(dp(6), 0, dp(6), 0);
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), round(CHIP, 23), null));
         t.setOnClickListener(l);
         return t;
     }
 
     private LinearLayout.LayoutParams chipParams(float weight) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(56), weight);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(46), weight);
         p.setMargins(dp(3), 0, dp(3), 0);
         return p;
     }
@@ -720,7 +725,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         np.setWrapSelectorWheel(false);
         np.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         np.setTextColor(INK);
-        np.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 22, getResources().getDisplayMetrics()));
+        np.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, T_WHEEL, getResources().getDisplayMetrics()));
         np.setSelectionDividerHeight(0);
         np.setOnValueChangedListener(l);
         return np;
@@ -730,8 +735,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER);
-        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(22), dp(22)));
-        box.addView(text(s, T_BODY, MUTED));
+        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        TextView t = text(s, T_SMALL + 1, MUTED);
+        t.setSingleLine(true);
+        box.addView(t);
         if (l != null) box.setOnClickListener(l);
         return box;
     }
@@ -1070,7 +1077,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private void refreshAll() {
         Film film = currentFilm();
         filmChip.setText(film != null ? film.name : "胶卷");
-        modeChip.setText("测光 · " + MODE_SHORT[modeIndex]);
+        modeChip.setText(MODE_SHORT[modeIndex]);
         gridIcon.setColor(thirds ? INK : MUTED);
         refreshLockIcon();
         isoWheel.setValue(nearestIsoIndex(currentIso()));
@@ -1185,16 +1192,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         shutterSide.setGravity(Gravity.CENTER_VERTICAL | (leftHand ? Gravity.START : Gravity.END));
         shutterSide.setPadding(leftHand ? dp(8) : 0, 0, leftHand ? 0 : dp(8), 0);
         if (labelled && !shutter.isEmpty()) {
-            TextView s = text(shutter, boxed ? 15 : size, INK);
+            TextView s = text(shutter, boxed ? T_BOX : size, INK);
             s.setSingleLine(true);
             if (boxed) {
                 GradientDrawable box = new GradientDrawable();
                 box.setStroke(dp(1.5f), INK);
-                box.setCornerRadius(dp(12));
+                box.setCornerRadius(dp(9));
                 s.setBackground(box);
-                s.setPadding(dp(7), dp(3), dp(7), dp(3));
+                s.setPadding(dp(5), dp(2), dp(5), dp(2));
             }
-            TextView t = text(tag, 10, Color.rgb(170, 90, 0));
+            TextView t = text(tag, 9, Color.rgb(170, 90, 0));
             if (leftHand) {
                 shutterSide.addView(s);
                 shutterSide.addView(t);
@@ -1209,7 +1216,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         d.setShape(GradientDrawable.OVAL);
         d.setColor(DOT);
         dot.setBackground(d);
-        int dotSize = dp(full ? 9 : 7);
+        int dotSize = dp(full ? 7 : 5);
         LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dotSize, dotSize);
         dotParams.setMargins(-dotSize / 2, 0, -dotSize / 2, 0);
 
@@ -1368,12 +1375,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(Color.rgb(30, 32, 37));
-        header.setPadding(dp(8), dp(14), dp(16), dp(14));
-        TextView back = text("←", 28, Color.WHITE);
+        header.setPadding(dp(6), dp(10), dp(16), dp(10));
+        TextView back = text("←", 22, Color.WHITE);
         back.setGravity(Gravity.CENTER);
         back.setOnClickListener(v -> d.dismiss());
-        header.addView(back, new LinearLayout.LayoutParams(dp(56), dp(48)));
-        header.addView(text(title, 28, Color.WHITE));
+        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(40)));
+        header.addView(text(title, 20, Color.WHITE));
         pageRoot.addView(header);
         if (scroll) {
             ScrollView sv = new ScrollView(this);
@@ -1402,11 +1409,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private LinearLayout card(String title) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(20), dp(18), dp(20), dp(20));
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
         c.setBackground(round(CARD, 22));
         if (title != null) {
-            TextView t = text(title, 18, TAN);
-            t.setPadding(0, 0, 0, dp(12));
+            TextView t = text(title, 14, TAN);
+            t.setPadding(0, 0, 0, dp(8));
             c.addView(t);
         }
         return c;
@@ -1420,8 +1427,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private TextView caption(String s) {
-        TextView t = text(s, 15, MUTED);
-        t.setPadding(0, dp(10), 0, dp(10));
+        TextView t = text(s, 12, MUTED);
+        t.setPadding(0, dp(8), 0, dp(8));
         return t;
     }
 
@@ -1430,7 +1437,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         GradientDrawable outline = new GradientDrawable();
-        outline.setCornerRadius(dp(28));
+        outline.setCornerRadius(dp(21));
         outline.setStroke(dp(1.5f), OUTLINE);
         outline.setColor(Color.rgb(24, 26, 30));
         bar.setBackground(outline);
@@ -1438,7 +1445,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         bar.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline o) {
-                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(28));
+                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(21));
             }
         });
         for (int i = 0; i < options.length; i++) {
@@ -1455,7 +1462,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 bar.addView(div, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
             }
         }
-        bar.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+        bar.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
         return bar;
     }
 
@@ -1463,7 +1470,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(12), 0, dp(12));
+        row.setPadding(0, dp(6), 0, dp(6));
         row.addView(text(label, T_BODY, Color.WHITE), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch sw = new Switch(this);
@@ -1490,7 +1497,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private TextView outlineButton(String label, View.OnClickListener l) {
         TextView t = text(label, T_BODY, TAN);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(24), dp(12), dp(24), dp(12));
+        t.setPadding(dp(18), dp(9), dp(18), dp(9));
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(dp(28));
         g.setStroke(dp(1.5f), OUTLINE);
@@ -1506,9 +1513,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(text(label, 15, MUTED));
-        TextView v = text(value, 20, Color.WHITE);
-        v.setPadding(0, dp(6), 0, 0);
+        texts.addView(text(label, 12, MUTED));
+        TextView v = text(value, 16, Color.WHITE);
+        v.setPadding(0, dp(4), 0, 0);
         v.setSingleLine(true);
         v.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(v);
@@ -1522,20 +1529,22 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.HORIZONTAL);
         item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(20), dp(14), dp(20), dp(14));
+        item.setPadding(dp(16), dp(11), dp(16), dp(11));
         item.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
                 round(selected ? CARD_HI : CARD, 18), null));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(text(title, 20, selected ? TAN : Color.WHITE));
+        texts.addView(text(title, 16, selected ? TAN : Color.WHITE));
         if (detail != null) {
             LinearLayout line = new LinearLayout(this);
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(Gravity.CENTER_VERTICAL);
-            line.setPadding(0, dp(6), 0, 0);
-            line.addView(text(detail, 16, MUTED));
+            line.setPadding(0, dp(4), 0, 0);
+            TextView dt = text(detail, 13, MUTED);
+            dt.setMaxLines(3);
+            line.addView(dt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (badge != null) {
-                TextView b = text(badge, 14, TAN);
+                TextView b = text(badge, 11, TAN);
                 b.setBackground(round(Color.rgb(77, 60, 40), 12));
                 b.setPadding(dp(10), dp(3), dp(10), dp(3));
                 LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1546,11 +1555,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             texts.addView(line);
         }
         item.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (selected) item.addView(text("✓", 24, TAN));
+        if (selected) item.addView(text("✓", 18, TAN));
         item.setOnClickListener(l);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.setMargins(0, 0, 0, dp(10));
+        p.setMargins(0, 0, 0, dp(8));
         item.setLayoutParams(p);
         return item;
     }
@@ -1562,12 +1571,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         e.setSingleLine(true);
         e.setTextColor(Color.WHITE);
         e.setHintTextColor(Color.rgb(120, 120, 120));
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, T_BODY);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_DIP, T_BODY + 1);
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(dp(10));
         g.setStroke(dp(1.5f), OUTLINE);
         e.setBackground(g);
-        e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        e.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         p.setMargins(0, 0, 0, dp(12));
@@ -1580,7 +1589,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         t.setGravity(Gravity.CENTER);
         t.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 0, 0, 0)), round(TAN, 28), null));
         t.setOnClickListener(l);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
         p.setMargins(0, dp(6), 0, dp(10));
         t.setLayoutParams(p);
         return t;
@@ -1689,7 +1698,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             body.addView(meter, cardParams());
 
             LinearLayout diag = card("诊断");
-            TextView dt = text(diagnostics(), 14, MUTED);
+            TextView dt = text(diagnostics(), 12, MUTED);
             dt.setIncludeFontPadding(true);
             diag.addView(dt);
             body.addView(diag, cardParams());
@@ -1752,8 +1761,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         for (FilmFormat f : FilmFormat.all()) {
             if (!f.group.isEmpty() && !f.group.equals(group)) {
                 group = f.group;
-                TextView g = text(group, 18, TAN);
-                g.setPadding(dp(4), dp(16), 0, dp(10));
+                TextView g = text(group, 14, TAN);
+                g.setPadding(dp(4), dp(12), 0, dp(8));
                 body.addView(g);
             }
             body.addView(listItem(f.name, f.sizeText(), f.id.equals(current.id), null, v -> {
@@ -1900,7 +1909,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 });
                 body.addView(item);
             }
-            TextView hint = text("长按一台相机可以编辑或删除", 14, MUTED);
+            TextView hint = text("长按一台相机可以编辑或删除", 12, MUTED);
             hint.setPadding(dp(4), dp(4), 0, dp(12));
             body.addView(hint);
             body.addView(filledButton("＋ 添加相机", v -> editProfile(null, () -> {
@@ -1985,7 +1994,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         };
         draw[0].run();
         body.addView(values, cardParams());
-        TextView note = text("胶卷在主界面点「胶卷」选择，会保存到当前相机。光圈和快门的步进在设置里统一调。", 14, MUTED);
+        TextView note = text("胶卷在主界面点「胶卷」选择，会保存到当前相机。光圈和快门的步进在设置里统一调。", 12, MUTED);
         note.setPadding(dp(4), 0, 0, dp(12));
         body.addView(note);
 
@@ -2040,8 +2049,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (f.isNone()) continue;
             if (!f.group.equals(group)) {
                 group = f.group;
-                TextView g = text(group, 18, TAN);
-                g.setPadding(dp(4), dp(16), 0, dp(10));
+                TextView g = text(group, 14, TAN);
+                g.setPadding(dp(4), dp(12), 0, dp(8));
                 body.addView(g);
             }
             body.addView(listItem(f.name, f.sizeText(), false, null, v -> {
@@ -2058,12 +2067,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(8), 0, dp(8));
         row.addView(text(label, T_BODY, Color.WHITE), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView m = text("−", 24, TAN);
+        TextView m = text("−", 20, TAN);
         m.setGravity(Gravity.CENTER);
         m.setOnClickListener(v -> minus.run());
-        TextView val = text(value, 20, Color.WHITE);
+        TextView val = text(value, 16, Color.WHITE);
         val.setGravity(Gravity.CENTER);
-        TextView pl = text("+", 24, TAN);
+        TextView pl = text("+", 20, TAN);
         pl.setGravity(Gravity.CENTER);
         pl.setOnClickListener(v -> plus.run());
         row.addView(m, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -2081,7 +2090,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }
         LinearLayout body = pageBody();
         LinearLayout intro = card("参考读数校准（推荐）");
-        intro.addView(text("用单点模式对准参考测光表测过的同一区域，等读数稳定后，填入参考表给出的正确曝光。", 15, MUTED));
+        intro.addView(text("用单点模式对准参考测光表测过的同一区域，等读数稳定后，填入参考表给出的正确曝光。", 13, MUTED));
         body.addView(intro, cardParams());
         EditText isoField = field("ISO（例如 800）", InputType.TYPE_CLASS_NUMBER);
         EditText apField = field("光圈（例如 2.8）", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -2099,7 +2108,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }));
 
         LinearLayout day = card("日光自动校准");
-        day.addView(text("白天户外光线充足时，对准均匀的灰卡或墙面。系统自动曝光在亮光下是准的，可以借来定一次基准。", 15, MUTED));
+        day.addView(text("白天户外光线充足时，对准均匀的灰卡或墙面。系统自动曝光在亮光下是准的，可以借来定一次基准。", 13, MUTED));
         day.addView(outlineButton("开始日光校准", v -> {
             if (engine != null) {
                 engine.startAutoExposureCalibration();
@@ -2110,7 +2119,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         body.addView(day, cardParams());
 
         LinearLayout fine = card("微调");
-        TextView value = text("", 20, Color.WHITE);
+        TextView value = text("", 15, Color.WHITE);
         Runnable showFine = () -> value.setText(String.format(Locale.US, "%+.2f 档 · 当前基准 %.4f%s", fineSixths / 6.0,
                 reference, calibrated ? "" : "（默认值）"));
         showFine.run();
