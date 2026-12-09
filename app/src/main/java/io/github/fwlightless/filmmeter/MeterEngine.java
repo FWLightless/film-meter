@@ -1288,8 +1288,10 @@ final class MeterEngine {
         double[] cal = colourCal;
         if (cal != null && lastRedGreen > 0) {
             // Measured against a reference meter in two lights: interpolate in log red/green.
-            double stops = cal[2] * Math.log(lastRedGreen / cal[0]) / Math.log(cal[1] / cal[0]);
-            return Math.pow(2, ExposureMath.clamp(stops, -1.5, 1.5));
+            // Only between the two measured lights: past either end, keep that end's correction rather than
+            // extrapolating a straight line into colours nobody measured.
+            double f = ExposureMath.clamp(Math.log(lastRedGreen / cal[0]) / Math.log(cal[1] / cal[0]), 0, 1);
+            return Math.pow(2, ExposureMath.clamp(cal[2] * f, -1.5, 1.5));
         }
         if (!lumaMode || w == null) return 0;
         double y = w[0] * r + w[1] * g + w[2] * b;
