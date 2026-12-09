@@ -297,29 +297,34 @@ public final class ExposureMath {
         double centre = logSum / n;
         java.util.Arrays.sort(valid);
         int trim = n > 8 ? 2 : 0;
-        // Zones far from the log mean fade out smoothly (full weight within 1.5 stops, half at 2.5, none past
-        // 3.5) rather than being cut at a hard limit: a zone crossing a hard limit as the phone moved made the
-        // reading jump. The kept zones are averaged on a square-root (roughly gamma-encoded) scale, between a
-        // plain mean, which let a bright window pull the reading too far, and a mean in stops, which let a dark
-        // door frame pull it too far the other way.
+        // Zones far from the log mean fade out smoothly rather than being cut at a hard limit (a zone crossing a
+        // hard limit as the phone moved made the reading jump). Bright zones keep full weight up to 3 stops
+        // above the mean and fade out by 5: a window is part of the picture and Sony's multi-segment metering
+        // holds exposure down for it, while a bare lamp or the sun is ignored. Dark zones fade from 2 to 4
+        // stops under. The kept zones are averaged with a power of MATRIX_POWER (0.5 would be a square-root
+        // mean, 1 a plain mean): between a mean in stops, which let a dark door frame pull the reading down,
+        // and a plain mean, which let a window run away with it.
         double sum = 0;
         double wsum = 0;
         for (int i = trim; i < n - trim; i++) {
             double w = outlierWeight(log2(valid[i]) - centre);
-            sum += w * Math.sqrt(valid[i]);
+            sum += w * Math.pow(valid[i], MATRIX_POWER);
             wsum += w;
         }
         if (wsum < 1e-9) return Math.pow(2, centre);
-        double root = sum / wsum;
-        return root * root;
+        return Math.pow(sum / wsum, 1 / MATRIX_POWER);
     }
 
-    /** 1 within 1.5 stops of the centre, falling smoothly (cosine) to 0 at 3.5 stops. */
+    static final double MATRIX_POWER = 0.7;
+
+    /** Weight of a zone [stops] from the log mean: 1 from -2 to +3, falling smoothly (cosine) to 0 at -4 / +5. */
     static double outlierWeight(double stops) {
-        double d = Math.abs(stops);
-        if (d <= 1.5) return 1;
-        if (d >= 3.5) return 0;
-        return 0.5 * (1 + Math.cos(Math.PI * (d - 1.5) / 2.0));
+        double x;
+        if (stops > 3) x = (stops - 3) / 2;
+        else if (stops < -2) x = (-2 - stops) / 2;
+        else return 1;
+        if (x >= 1) return 0;
+        return 0.5 * (1 + Math.cos(Math.PI * x));
     }
 
     /** How far above mid-grey highlight-priority metering places the brightest 1% of the frame, in stops. */

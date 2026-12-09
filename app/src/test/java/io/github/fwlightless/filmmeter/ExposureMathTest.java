@@ -186,6 +186,16 @@ public class ExposureMathTest {
     }
 
     @Test
+    public void matrixHoldsExposureDownForBrightWindows() {
+        // Bedroom against a Sony ZV-E10 II in multi-segment: windows about five stops over the wall across a
+        // fifth of the frame. Sony read 0.9 stop more light than a matrix that dropped the windows.
+        double[] z = new double[25];
+        for (int i = 0; i < 25; i++) z[i] = i % 5 == 1 ? 1.6 : 0.05;
+        double stops = ExposureMath.log2(ExposureMath.matrixSignal(z) / 0.05);
+        assertTrue("matrix sits " + stops + " stops above the room", stops > 0.8 && stops < 1.6);
+    }
+
+    @Test
     public void matrixTrimsTwoEachSide() {
         double[] z = new double[25];
         for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers
