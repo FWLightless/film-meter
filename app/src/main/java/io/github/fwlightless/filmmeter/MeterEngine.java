@@ -195,6 +195,8 @@ final class MeterEngine {
     private volatile boolean mono;
     private volatile boolean histogramEnabled;
     private volatile int[] latestHistogram;
+    /** Signal of the metered value at the current phone exposure: the histogram's zero. */
+    private volatile double histogramRef = Double.NaN;
     private volatile double reference = Double.NaN;
 
     // Camera state (camera thread only).
@@ -908,6 +910,8 @@ final class MeterEngine {
             stat.pointSaturated = new double[pts.length];
             stat.pointCx = new double[pts.length];
             stat.pointCy = new double[pts.length];
+            double rSum = 0, gSum = 0, bSum = 0;
+            int nColour = 0;
             for (int i = 0; i < pts.length; i++) {
                 FrameStat one = stat(image, mapRegion(pts[i], sensorOrientation, w, h), 1, 1, false);
                 if (one == null) return null;
@@ -915,6 +919,17 @@ final class MeterEngine {
                 stat.pointCx[i] = (one.area[0] + one.area[2]) / 2;
                 stat.pointCy[i] = (one.area[1] + one.area[3]) / 2;
                 stat.pointSaturated[i] = one.saturatedFraction;
+                if (!Double.isNaN(one.rMean)) {
+                    rSum += one.rMean;
+                    gSum += one.gMean;
+                    bSum += one.bMean;
+                    nColour++;
+                }
+            }
+            if (nColour > 0) {
+                stat.rMean = rSum / nColour;
+                stat.gMean = gSum / nColour;
+                stat.bMean = bSum / nColour;
             }
             return stat;
         }
@@ -929,7 +944,8 @@ final class MeterEngine {
 
     /** Histogram of the frame region in stops relative to the reference (mid-grey). */
     private int[] histogram(Image image) {
-        double ref = reference;
+        // Zero on the histogram is the metered value, which whole-frame patterns may hold below the reference.
+        double ref = histogramRef > 0 ? histogramRef : reference;
         if (!(ref > 0)) return null;
         int w = image.getWidth();
         int h = image.getHeight();
@@ -1445,7 +1461,11 @@ final class MeterEngine {
         }
         reading.ev100 = ema;
         reading.belowRange = belowRange;
-        reading.stable = emaCount >= 4 && trusted && Math.abs(ExposureMath.log2(s / ref)) < 1.5;
+        // Whole-frame patterns may sit up to three stops under the reference on purpose (to keep highlights
+        // linear), so only ask that the signal be trusted there.
+        boolean nearTarget = zoneMax > 0 || Math.abs(ExposureMath.log2(s / ref)) < 1.5;
+        reading.stable = emaCount >= 4 && trusted && nearTarget;
+        histogramRef = s;
         publish(reading, false);
     }
 
@@ -1595,6 +1615,7 @@ final class MeterEngine {
     }
 
     private void resetAverage() {
+        histogramRef = Double.NaN;
         ema = Double.NaN;
         emaCount = 0;
         pointEma = null;
