@@ -154,6 +154,21 @@ public class ExposureMathTest {
     }
 
     @Test
+    public void halfBrightFrameIsSteady() {
+        // Half room, half sunlit window 4 stops brighter: one zone more or less must not swing the reading.
+        double[] a = new double[25];
+        double[] b = new double[25];
+        for (int i = 0; i < 25; i++) {
+            a[i] = i < 12 ? 0.1 : 1.6;
+            b[i] = i < 13 ? 0.1 : 1.6;
+        }
+        double avgSwing = Math.abs(ExposureMath.log2(ExposureMath.averageSignal(a) / ExposureMath.averageSignal(b)));
+        double matSwing = Math.abs(ExposureMath.log2(ExposureMath.matrixSignal(a) / ExposureMath.matrixSignal(b)));
+        assertTrue("average swing " + avgSwing, avgSwing < 0.3);
+        assertTrue("matrix swing " + matSwing, matSwing < 0.5);
+    }
+
+    @Test
     public void matrixTrimsTwoEachSide() {
         double[] z = new double[25];
         for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers

@@ -219,7 +219,7 @@ public final class ExposureMath {
 
     /**
      * Average of the frame, taken the way the eye and camera meters judge brightness: in stops (a log mean), with
-     * each zone held to at most 2.5 stops above the frame's median. A plain linear mean lets a window or lamp
+     * each zone held to at most 3 stops above the frame's mean. A plain linear mean lets a window or lamp
      * covering a few percent of the frame pull the reading one to two stops too bright.
      */
     public static double averageSignal(double[] zones) {
@@ -243,28 +243,29 @@ public final class ExposureMath {
         return weightedLogMean(zones, w);
     }
 
-    /** Highlights above the median are held to this many stops when averaging. */
-    public static final double AVERAGE_HIGHLIGHT_CAP_STOPS = 2.5;
-
     private static double weightedLogMean(double[] zones, double[] weights) {
-        int n = 0;
-        double[] valid = new double[zones.length];
-        for (double z : zones) if (!Double.isNaN(z)) valid[n++] = z;
-        if (n == 0) return Double.NaN;
-        double med = Math.max(median(java.util.Arrays.copyOf(valid, n)), 1e-6);
-        double hi = med * Math.pow(2, AVERAGE_HIGHLIGHT_CAP_STOPS);
-        double lo = med / 64;
-        double sum = 0;
-        double wsum = 0;
-        for (int i = 0; i < zones.length; i++) {
-            double z = zones[i];
-            if (Double.isNaN(z)) continue;
-            double w = weights != null ? weights[i] : 1.0;
-            sum += w * Math.log(clamp(z, lo, hi));
-            wsum += w;
+        // Start from the plain log mean, then hold zones to 3 stops above (and 6 below) it and average again.
+        // Anchoring on the mean rather than the median keeps a half-bright, half-dark frame steady: the
+        // median there flips between the two halves from frame to frame and the reading jumped with it.
+        double centre = Double.NaN;
+        for (int pass = 0; pass < 3; pass++) {
+            double hi = Double.isNaN(centre) ? Double.MAX_VALUE : centre * 8;
+            double lo = Double.isNaN(centre) ? 1e-6 : centre / 64;
+            double sum = 0;
+            double wsum = 0;
+            for (int i = 0; i < zones.length; i++) {
+                double z = zones[i];
+                if (Double.isNaN(z)) continue;
+                double w = weights != null ? weights[i] : 1.0;
+                sum += w * Math.log(clamp(Math.max(z, 1e-6), lo, hi));
+                wsum += w;
+            }
+            if (wsum <= 0) return Double.NaN;
+            centre = Math.exp(sum / wsum);
         }
-        return wsum > 0 ? Math.exp(sum / wsum) : Double.NaN;
+        return centre;
     }
+
 
     /** Groups a fine grid into a coarse grid of [outCols] x [outRows] by averaging blocks. */
     public static double[] regroup(double[] zones, int cols, int rows, int outCols, int outRows) {
@@ -294,7 +295,11 @@ public final class ExposureMath {
         for (double z : zones5x5) if (!Double.isNaN(z)) valid[n++] = Math.max(z, 1e-6);
         if (n == 0) return Double.NaN;
         valid = java.util.Arrays.copyOf(valid, n);
-        double med = median(valid);
+        // Outliers are judged against the log mean, not the median: in a frame that is half window, half room
+        // the median jumps between the two halves and the reading jumped by the whole difference.
+        double logSum = 0;
+        for (int i = 0; i < n; i++) logSum += Math.log(valid[i]);
+        double med = Math.exp(logSum / n);
         double lo = med / Math.pow(2, 2.5);
         double hi = med * Math.pow(2, 2.5);
         double[] kept = new double[n];
