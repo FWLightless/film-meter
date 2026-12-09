@@ -179,4 +179,23 @@ public class ExposureMathTest {
         dark[90] = 4;
         assertEquals(0.105, ExposureMath.percentile(dark, 0.95, 1.0), 1e-9);
     }
+
+    @Test
+    public void autoZonePicksDarkMidBright() {
+        double[] z = new double[81];
+        for (int i = 0; i < 81; i++) z[i] = 0.1;
+        z[5] = 0.001;
+        z[70] = 0.8;
+        z[40] = Double.NaN;
+        int[] picks = ExposureMath.autoZonePicks(z);
+        assertNotNull(picks);
+        assertEquals(5, picks[0]);
+        assertEquals(70, picks[2]);
+        assertEquals(0.1, z[picks[1]], 1e-12);
+    }
+
+    @Test
+    public void brightnessRangeInStops() {
+        assertEquals(4.5, ExposureMath.brightnessRange(new double[]{6.0, 10.5, 8.0}), 1e-12);
+    }
 }

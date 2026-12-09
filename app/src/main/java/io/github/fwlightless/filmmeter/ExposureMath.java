@@ -319,6 +319,31 @@ public final class ExposureMath {
         return maxValue;
     }
 
+    /**
+     * Auto-zone: indexes of the darkest, the middle (median) and the brightest zone of a grid, in that order.
+     * Returns null when there are no valid zones.
+     */
+    public static int[] autoZonePicks(double[] zones) {
+        Integer[] order = new Integer[zones.length];
+        int n = 0;
+        for (int i = 0; i < zones.length; i++) if (!Double.isNaN(zones[i])) order[n++] = i;
+        if (n == 0) return null;
+        Integer[] valid = java.util.Arrays.copyOf(order, n);
+        java.util.Arrays.sort(valid, (a, b) -> Double.compare(zones[a], zones[b]));
+        return new int[]{valid[0], valid[n / 2], valid[n - 1]};
+    }
+
+    /** Subject brightness range: the spread between the brightest and darkest point, in stops. */
+    public static double brightnessRange(double[] pointEv) {
+        double lo = Double.POSITIVE_INFINITY;
+        double hi = Double.NEGATIVE_INFINITY;
+        for (double e : pointEv) {
+            lo = Math.min(lo, e);
+            hi = Math.max(hi, e);
+        }
+        return hi - lo;
+    }
+
     public static double median(double[] v) {
         double[] c = v.clone();
         java.util.Arrays.sort(c);

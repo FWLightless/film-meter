@@ -37,13 +37,19 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final int GREY = Color.rgb(150, 150, 150);
 
     // Indexes match MeterEngine.METER_*.
-    private static final String[] REGION_NAMES = {"单点", "中央重点", "全画面平均", "矩阵（评价）", "高光优先"};
+    private static final String[] REGION_NAMES = {"单点", "中央重点", "全画面平均", "矩阵（评价）", "高光优先", "多点",
+            "自动分区"};
     private static final String[] REGION_DESCRIPTIONS = {
             "点按取景画面测一小块区域，并把它放在中间灰。",
             "高斯加权的平均亮度，偏重画面中央三分之一。",
             "整个画面的无加权平均亮度。",
             "5×5 分区，剔除比中位数亮或暗 2.5 档以上的分区，再去掉余下最亮和最暗各两个，取其余平均。",
-            "按第 95 百分位的高光曝光，把它放在中间灰以上 2 档，保留明亮细节（适合反转片）。"};
+            "按第 95 百分位的高光曝光，把它放在中间灰以上 2 档，保留明亮细节（适合反转片）。",
+            "点按放置最多 5 个测光点，再点一下删除。读数取各点平均，并显示亮度范围（SBR）和每个点的位置。",
+            "在 9×9 亮度网格中自动把三个点放在最暗、中间调和最亮的格子上，给出同样的 SBR 读数，无需点按。"};
+    /** Slide film keeps detail roughly this many stops either side of mid-grey. */
+    private static final double SLIDE_LATITUDE = 2.5;
+    private static final int RED = Color.rgb(255, 80, 70);
     private static final float SPOT_HALF_WIDTH = 0.05f;
     private static final String[] FLICKER_NAMES = {"防频闪 60Hz", "防频闪 50Hz", "防频闪 关"};
     private static final double[] FLICKER_HALF_PERIOD = {1.0 / 120, 1.0 / 100, 0};
@@ -76,6 +82,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private MeterEngine.Reading lastReading;
     private boolean hold;
     private double heldEv = Double.NaN;
+    private MeterEngine.Reading heldReading;
+    private final java.util.ArrayList<float[]> multiPoints = new java.util.ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,6 +100,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         aperturePriority = prefs.getBoolean("aperturePriority", true);
         spotX = prefs.getFloat("spotX", 0.5f);
         spotY = prefs.getFloat("spotY", 0.5f);
+        for (String pair : prefs.getString("points", "").split(";")) {
+            String[] xy = pair.split(",");
+            if (xy.length != 2) continue;
+            try {
+                multiPoints.add(new float[]{Float.parseFloat(xy[0]), Float.parseFloat(xy[1])});
+            } catch (NumberFormatException ignored) {
+            }
+        }
         buildUi();
         refreshControls();
         updateDisplay();
@@ -218,7 +234,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         diagText.setPadding(0, dp(10), 0, 0);
         panel.addView(diagText);
         TextView tip = text(12, GREY);
-        tip.setText("单点模式下轻点预览可移动测光点；音量下键可锁定读数。");
+        tip.setText("单点模式下轻点预览可移动测光点；多点模式下轻点添加或删除测光点；音量下键可锁定读数。"
+                + "多点和自动分区按反转片宽容度 ±2.5 档标色：超出的点显示为红色。");
         panel.addView(tip);
 
         setContentView(root);
@@ -317,6 +334,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         refreshControls();
         engine = new MeterEngine(this, this);
         engine.setRegion(currentRegion());
+        java.util.ArrayList<RectF> rects = new java.util.ArrayList<>();
+        for (float[] p : multiPoints) rects.add(spotRect(p[0], p[1]));
+        engine.setPoints(rects);
         engine.setMeteringMode(regionMode);
         engine.setFlickerHalfPeriod(FLICKER_HALF_PERIOD[flickerMode]);
         engine.open(cameraIds.get(cameraIndex), textureView.getSurfaceTexture());
@@ -461,6 +481,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
         }
         equivText.setText(equiv.toString().trim());
+        if (pointMode()) {
+            String pointSummary = pointSummary(ev, comp);
+            if (pointSummary != null) hintText.setText(pointSummary);
+            else if (regionMode == MeterEngine.METER_MULTI && multiPoints.isEmpty()) {
+                evText.setText("点按预览添加测光点（最多 " + MeterEngine.MAX_POINTS + " 个）");
+            }
+        }
+        refreshPointOverlay();
 
         StringBuilder diag = new StringBuilder();
         if (engineKey == null) {
@@ -479,6 +507,93 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
         }
         diagText.setText(diag.toString());
+    }
+
+    private MeterEngine.Reading pointReading() {
+        MeterEngine.Reading r = hold ? heldReading : lastReading;
+        if (r == null || r.pointEv == null || r.pointEv.length == 0) return null;
+        if (regionMode == MeterEngine.METER_MULTI && r.pointEv.length != multiPoints.size()) return null;
+        if (regionMode == MeterEngine.METER_AUTO_ZONE && r.pointX == null) return null;
+        return r;
+    }
+
+    /** Stops each point sits above (+) or below (-) mid-grey at the exposure being shown. */
+    private double[] pointPlacements(double ev, double comp) {
+        MeterEngine.Reading r = pointReading();
+        if (r == null || Double.isNaN(ev)) return null;
+        double[] rel = new double[r.pointEv.length];
+        for (int i = 0; i < rel.length; i++) rel[i] = r.pointEv[i] + fineSixths / 6.0 - ev + comp;
+        return rel;
+    }
+
+    private String pointLabel(int i) {
+        if (regionMode == MeterEngine.METER_AUTO_ZONE) return new String[]{"暗", "中", "亮"}[Math.min(i, 2)];
+        return String.valueOf(i + 1);
+    }
+
+    private String pointSummary(double ev, double comp) {
+        double[] rel = pointPlacements(ev, comp);
+        if (rel == null) return null;
+        MeterEngine.Reading r = pointReading();
+        StringBuilder sb = new StringBuilder();
+        if (rel.length >= 2) {
+            sb.append(String.format(Locale.US, "亮度范围 SBR %.1f 档（反转片约 %.0f 档）",
+                    ExposureMath.brightnessRange(r.pointEv), SLIDE_LATITUDE * 2));
+        }
+        boolean over = false;
+        boolean under = false;
+        StringBuilder each = new StringBuilder();
+        for (int i = 0; i < rel.length; i++) {
+            if (each.length() > 0) each.append("   ");
+            boolean below = r.pointBelowRange != null && i < r.pointBelowRange.length && r.pointBelowRange[i];
+            each.append(pointLabel(i)).append(' ').append(below ? "≤" : "")
+                    .append(String.format(Locale.US, "%+.1f", rel[i]));
+            if (rel[i] > SLIDE_LATITUDE) over = true;
+            if (rel[i] < -SLIDE_LATITUDE) under = true;
+        }
+        if (sb.length() > 0) sb.append('\n');
+        sb.append(each);
+        if (over) sb.append("\n高光点超过 +2.5 档，反转片上会死白");
+        if (under) sb.append("\n暗部点低于 −2.5 档，反转片上会死黑");
+        if (rel.length >= 2 && ExposureMath.brightnessRange(r.pointEv) > SLIDE_LATITUDE * 2) {
+            sb.append("\n亮度范围超出反转片宽容度：需要取舍高光或暗部，或者补光");
+        }
+        return sb.toString();
+    }
+
+    private void refreshPointOverlay() {
+        if (overlay == null) return;
+        if (!pointMode()) {
+            overlay.setPoints(new float[0], new float[0], new String[0], new int[0], SPOT_HALF_WIDTH);
+            return;
+        }
+        double ev = currentEv();
+        double[] rel = pointPlacements(ev, compThirds / 3.0);
+        MeterEngine.Reading r = pointReading();
+        float[] xs;
+        float[] ys;
+        if (regionMode == MeterEngine.METER_MULTI) {
+            xs = new float[multiPoints.size()];
+            ys = new float[multiPoints.size()];
+            for (int i = 0; i < xs.length; i++) {
+                xs[i] = multiPoints.get(i)[0];
+                ys[i] = multiPoints.get(i)[1];
+            }
+        } else if (r != null) {
+            xs = r.pointX;
+            ys = r.pointY;
+        } else {
+            xs = new float[0];
+            ys = new float[0];
+        }
+        String[] labels = new String[xs.length];
+        int[] colors = new int[xs.length];
+        for (int i = 0; i < xs.length; i++) {
+            boolean known = rel != null && i < rel.length;
+            labels[i] = pointLabel(i) + (known ? String.format(Locale.US, " %+.1f", rel[i]) : "");
+            colors[i] = known && Math.abs(rel[i]) > SLIDE_LATITUDE ? RED : AMBER;
+        }
+        overlay.setPoints(xs, ys, labels, colors, SPOT_HALF_WIDTH);
     }
 
     private String shutterHints(double t) {
@@ -553,6 +668,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 return;
             }
             heldEv = ev;
+            heldReading = lastReading;
             hold = true;
         } else {
             hold = false;
@@ -574,7 +690,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     // Metering region
 
     private boolean wholeFrame() {
-        return regionMode != MeterEngine.METER_SPOT;
+        return regionMode != MeterEngine.METER_SPOT && regionMode != MeterEngine.METER_MULTI;
+    }
+
+    private boolean pointMode() {
+        return regionMode == MeterEngine.METER_MULTI || regionMode == MeterEngine.METER_AUTO_ZONE;
     }
 
     private void showMeteringModeDialog() {
@@ -601,6 +721,30 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void onSpotMoved(float x, float y) {
+        if (regionMode == MeterEngine.METER_MULTI) {
+            float aspect = 3f / 4f; // preview width / height
+            for (int i = 0; i < multiPoints.size(); i++) {
+                float[] p = multiPoints.get(i);
+                float dx = p[0] - x;
+                float dy = (p[1] - y) / aspect;
+                if (dx * dx + dy * dy < 0.07f * 0.07f) {
+                    multiPoints.remove(i);
+                    save();
+                    applyRegion();
+                    updateDisplay();
+                    return;
+                }
+            }
+            if (multiPoints.size() >= MeterEngine.MAX_POINTS) {
+                Toast.makeText(this, "最多 " + MeterEngine.MAX_POINTS + " 个点，点已有的点可删除", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            multiPoints.add(new float[]{x, y});
+            save();
+            applyRegion();
+            updateDisplay();
+            return;
+        }
         if (wholeFrame()) return;
         spotX = x;
         spotY = y;
@@ -608,22 +752,30 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         applyRegion();
     }
 
-    private RectF currentRegion() {
-        if (wholeFrame()) return new RectF(0f, 0f, 1f, 1f);
+    private RectF spotRect(float x, float y) {
         float hw = SPOT_HALF_WIDTH;
         float hh = hw * 3f / 4f; // the preview is 3:4, so this keeps the area square on screen
-        float cx = Math.max(hw, Math.min(1f - hw, spotX));
-        float cy = Math.max(hh, Math.min(1f - hh, spotY));
+        float cx = Math.max(hw, Math.min(1f - hw, x));
+        float cy = Math.max(hh, Math.min(1f - hh, y));
         return new RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+    }
+
+    private RectF currentRegion() {
+        if (wholeFrame()) return new RectF(0f, 0f, 1f, 1f);
+        return spotRect(spotX, spotY);
     }
 
     private void applyRegion() {
         RectF r = currentRegion();
         overlay.setRegion(r, regionMode);
+        java.util.ArrayList<RectF> rects = new java.util.ArrayList<>();
+        for (float[] p : multiPoints) rects.add(spotRect(p[0], p[1]));
         if (engine != null) {
             engine.setRegion(r);
+            engine.setPoints(rects);
             engine.setMeteringMode(regionMode);
         }
+        refreshPointOverlay();
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -776,6 +928,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("aperturePriority", aperturePriority)
                 .putFloat("spotX", spotX)
                 .putFloat("spotY", spotY)
+                .putString("points", pointsString())
                 .apply();
+    }
+
+    private String pointsString() {
+        StringBuilder sb = new StringBuilder();
+        for (float[] p : multiPoints) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(p[0]).append(',').append(p[1]);
+        }
+        return sb.toString();
     }
 }

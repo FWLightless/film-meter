@@ -19,6 +19,13 @@ final class SpotOverlay extends View {
     private final Paint thin = new Paint(Paint.ANTI_ALIAS_FLAG);
     private RectF region = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
     private int mode = MeterEngine.METER_SPOT;
+    private float[] pointX = new float[0];
+    private float[] pointY = new float[0];
+    private String[] pointLabels = new String[0];
+    private int[] pointColors = new int[0];
+    private float pointRadius = 0.05f;
+    private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint labelShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Listener listener;
 
     SpotOverlay(Context context) {
@@ -32,6 +39,13 @@ final class SpotOverlay extends View {
         thin.setStyle(Paint.Style.STROKE);
         thin.setStrokeWidth(2f);
         thin.setColor(Color.argb(110, 255, 196, 0));
+        float density = context.getResources().getDisplayMetrics().density;
+        label.setTextSize(14 * density);
+        label.setFakeBoldText(true);
+        labelShadow.set(label);
+        labelShadow.setStyle(Paint.Style.STROKE);
+        labelShadow.setStrokeWidth(4 * density);
+        labelShadow.setColor(Color.argb(180, 0, 0, 0));
     }
 
     void setListener(Listener l) {
@@ -44,10 +58,39 @@ final class SpotOverlay extends View {
         invalidate();
     }
 
+    /** Points (normalized display coordinates) for multi-spot and auto-zone, with labels and colours. */
+    void setPoints(float[] xs, float[] ys, String[] labels, int[] colors, float radiusOfWidth) {
+        pointX = xs;
+        pointY = ys;
+        pointLabels = labels;
+        pointColors = colors;
+        pointRadius = radiusOfWidth;
+        invalidate();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         float w = getWidth();
         float h = getHeight();
+        if (mode == MeterEngine.METER_MULTI || mode == MeterEngine.METER_AUTO_ZONE) {
+            float radius = pointRadius * w;
+            Paint ring = new Paint(stroke);
+            for (int i = 0; i < pointX.length; i++) {
+                float cx = pointX[i] * w;
+                float cy = pointY[i] * h;
+                ring.setColor(pointColors[i]);
+                canvas.drawCircle(cx, cy, radius, shadow);
+                canvas.drawCircle(cx, cy, radius, ring);
+                String text = pointLabels[i];
+                float tx = cx + radius + 6;
+                if (tx + label.measureText(text) > w) tx = cx - radius - 6 - label.measureText(text);
+                float ty = cy + label.getTextSize() / 3;
+                label.setColor(pointColors[i]);
+                canvas.drawText(text, tx, ty, labelShadow);
+                canvas.drawText(text, tx, ty, label);
+            }
+            return;
+        }
         if (mode != MeterEngine.METER_SPOT) {
             RectF frame = new RectF(6, 6, w - 6, h - 6);
             canvas.drawRect(frame, shadow);

@@ -59,6 +59,10 @@ final class MeterEngine {
     static final int METER_AVERAGE = 2;
     static final int METER_MATRIX = 3;
     static final int METER_HIGHLIGHT = 4;
+    static final int METER_MULTI = 5;
+    static final int METER_AUTO_ZONE = 6;
+    static final int MAX_POINTS = 5;
+    private static final int AUTO_GRID = 9;
     /** Fine zone grid for whole-frame patterns, along the sensor's long and short side; divisible by 5. */
     private static final int ZONES_LONG = 20;
     private static final int ZONES_SHORT = 15;
@@ -93,6 +97,13 @@ final class MeterEngine {
         double phoneSeconds;
         int phoneIso;
         String label = "";
+        /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
+        double[] pointEv;
+        /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
+        float[] pointX;
+        float[] pointY;
+        /** Points darker than the sensor can resolve at this exposure; their EV is only an upper bound. */
+        boolean[] pointBelowRange;
     }
 
     private static final class FrameMeta {
@@ -114,6 +125,9 @@ final class MeterEngine {
         /** Histogram of raw sample values for highlight priority; bins span 0..histogramMax. */
         long[] histogram;
         double histogramMax;
+        /** Multi-spot: raw mean and clipped fraction of each point. */
+        double[] pointMeans;
+        double[] pointSaturated;
     }
 
     private final Context context;
@@ -128,6 +142,7 @@ final class MeterEngine {
     private volatile RectF displayRegion = new RectF(0.45f, 0.46f, 0.55f, 0.54f);
     private volatile double flickerHalfPeriod = 1.0 / 120;
     private volatile int meteringMode = METER_SPOT;
+    private volatile RectF[] points = new RectF[0];
     private volatile double reference = Double.NaN;
 
     // Camera state (camera thread only).
@@ -236,6 +251,15 @@ final class MeterEngine {
 
     void setMeteringMode(int mode) {
         meteringMode = mode;
+        Handler h = handler;
+        if (h != null) h.post(this::resetAverage);
+    }
+
+    /** Multi-spot points as rectangles in normalized display coordinates. */
+    void setPoints(List<RectF> regions) {
+        RectF[] copy = new RectF[regions.size()];
+        for (int i = 0; i < copy.length; i++) copy[i] = new RectF(regions.get(i));
+        points = copy;
         Handler h = handler;
         if (h != null) h.post(this::resetAverage);
     }
@@ -552,10 +576,7 @@ final class MeterEngine {
         if (image == null) return;
         try {
             long ts = image.getTimestamp();
-            RectF region = calibrating ? CALIBRATION_REGION : displayRegion;
-            Rect rect = mapRegion(region, sensorOrientation, image.getWidth(), image.getHeight());
-            boolean zones = !calibrating && meteringMode != METER_SPOT;
-            FrameStat stat = MODE_RAW.equals(mode) ? rawStat(image, rect, zones) : yuvStat(image, rect, zones);
+            FrameStat stat = measure(image);
             if (stat == null) return;
             FrameMeta meta = pendingMeta.remove(ts);
             if (meta != null) {
@@ -566,6 +587,46 @@ final class MeterEngine {
         } finally {
             image.close();
         }
+    }
+
+    private FrameStat measure(Image image) {
+        int w = image.getWidth();
+        int h = image.getHeight();
+        boolean landscape = w >= h;
+        int pattern = calibrating ? METER_SPOT : meteringMode;
+        if (pattern == METER_MULTI) {
+            RectF[] pts = points;
+            if (pts.length == 0) {
+                // Nothing placed yet: still deliver a frame so the engine knows the stream is alive.
+                FrameStat empty = stat(image, mapRegion(displayRegion, sensorOrientation, w, h), 1, 1, false);
+                if (empty == null) return null;
+                empty.pointMeans = new double[0];
+                empty.pointSaturated = new double[0];
+                return empty;
+            }
+            FrameStat stat = new FrameStat();
+            stat.pointMeans = new double[pts.length];
+            stat.pointSaturated = new double[pts.length];
+            for (int i = 0; i < pts.length; i++) {
+                FrameStat one = stat(image, mapRegion(pts[i], sensorOrientation, w, h), 1, 1, false);
+                if (one == null) return null;
+                stat.pointMeans[i] = one.mean;
+                stat.pointSaturated[i] = one.saturatedFraction;
+            }
+            return stat;
+        }
+        RectF region = calibrating ? CALIBRATION_REGION
+                : (pattern == METER_SPOT ? displayRegion : new RectF(0f, 0f, 1f, 1f));
+        Rect rect = mapRegion(region, sensorOrientation, w, h);
+        if (pattern == METER_SPOT) return stat(image, rect, 1, 1, false);
+        if (pattern == METER_AUTO_ZONE) return stat(image, rect, AUTO_GRID, AUTO_GRID, false);
+        return stat(image, rect, landscape ? ZONES_LONG : ZONES_SHORT, landscape ? ZONES_SHORT : ZONES_LONG,
+                pattern == METER_HIGHLIGHT);
+    }
+
+    private FrameStat stat(Image image, Rect rect, int cols, int rows, boolean histogram) {
+        return MODE_RAW.equals(mode) ? rawStat(image, rect, cols, rows, histogram)
+                : yuvStat(image, rect, cols, rows, histogram);
     }
 
     private static <V> void put(LinkedHashMap<Long, V> m, long key, V value) {
@@ -581,7 +642,7 @@ final class MeterEngine {
     // Measurement
 
     /** Mean green photosite value inside [rect], and the fraction of samples near the white level. */
-    private FrameStat rawStat(Image image, Rect rect, boolean zones) {
+    private FrameStat rawStat(Image image, Rect rect, int cols, int rows, boolean histogram) {
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
         int rowStride = plane.getRowStride();
@@ -589,7 +650,7 @@ final class MeterEngine {
         int[][] offsets = greenOffsets();
         int step = samplingStep(rect, 2);
         double saturation = staticWhite * 0.97;
-        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight(), staticWhite);
+        ZoneGrid grid = new ZoneGrid(rect, cols, rows, staticWhite, histogram);
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
@@ -617,14 +678,14 @@ final class MeterEngine {
         final long[] histogram;
         final double histogramMax;
 
-        ZoneGrid(Rect rect, boolean zones, boolean landscape, double maxValue) {
+        ZoneGrid(Rect rect, int cols, int rows, double maxValue, boolean withHistogram) {
             this.rect = rect;
-            cols = zones ? (landscape ? ZONES_LONG : ZONES_SHORT) : 1;
-            rows = zones ? (landscape ? ZONES_SHORT : ZONES_LONG) : 1;
+            this.cols = cols;
+            this.rows = rows;
             sums = new long[cols * rows];
             counts = new int[cols * rows];
             histogramMax = maxValue + 1;
-            histogram = zones ? new long[1024] : null;
+            histogram = withHistogram ? new long[1024] : null;
         }
 
         int zoneOf(int x, int y) {
@@ -668,13 +729,13 @@ final class MeterEngine {
         }
     }
 
-    private FrameStat yuvStat(Image image, Rect rect, boolean zones) {
+    private FrameStat yuvStat(Image image, Rect rect, int cols, int rows, boolean histogram) {
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer();
         int rowStride = plane.getRowStride();
         int pixelStride = plane.getPixelStride();
         int step = samplingStep(rect, 1);
-        ZoneGrid grid = new ZoneGrid(rect, zones, image.getWidth() >= image.getHeight(), 255);
+        ZoneGrid grid = new ZoneGrid(rect, cols, rows, 255, histogram);
         int saturated = 0;
         int limit = buf.limit();
         for (int y = rect.top; y < rect.bottom; y += step) {
@@ -740,6 +801,10 @@ final class MeterEngine {
             black = 0;
             scale = 255.0;
             effectiveIso = meta.iso * meta.boost / 100.0;
+        }
+        if (!calibrating && (meteringMode == METER_MULTI || meteringMode == METER_AUTO_ZONE)) {
+            processPoints(meta, stat, black, scale, effectiveIso);
+            return;
         }
         double signal = (stat.mean - black) / scale;
         boolean highlightClipped = false;
@@ -831,6 +896,128 @@ final class MeterEngine {
         publish(reading, false);
     }
 
+    // Multi-spot / auto-zone state (camera thread only).
+    private double[] pointEma;
+    private int pointEmaCount;
+
+    private void processPoints(FrameMeta meta, FrameStat stat, double black, double scale, double effectiveIso) {
+        double ref = reference;
+        if (!(ref > 0)) return;
+        double[] signals;
+        float[] px = null;
+        float[] py = null;
+        boolean clipped = false;
+        if (meteringMode == METER_MULTI) {
+            if (stat.pointMeans == null) return;
+            signals = new double[stat.pointMeans.length];
+            for (int i = 0; i < signals.length; i++) {
+                signals[i] = (stat.pointMeans[i] - black) / scale;
+                if (stat.pointSaturated[i] > 0.02) clipped = true;
+            }
+        } else {
+            if (stat.zoneMeans == null) return;
+            double[] zones = new double[stat.zoneMeans.length];
+            for (int i = 0; i < zones.length; i++) zones[i] = (stat.zoneMeans[i] - black) / scale;
+            int[] picks = ExposureMath.autoZonePicks(zones);
+            if (picks == null) return;
+            signals = new double[picks.length];
+            px = new float[picks.length];
+            py = new float[picks.length];
+            for (int i = 0; i < picks.length; i++) {
+                signals[i] = zones[picks[i]];
+                float[] centre = displayPointOfCell(picks[i] % stat.zoneCols, picks[i] / stat.zoneCols,
+                        stat.zoneCols, stat.zoneRows);
+                px[i] = centre[0];
+                py[i] = centre[1];
+            }
+        }
+        if (signals.length == 0) {
+            resetAverage();
+            Reading empty = new Reading();
+            empty.reference = ref;
+            empty.phoneSeconds = meta.seconds;
+            empty.phoneIso = meta.iso;
+            empty.label = engineLabel();
+            empty.pointEv = new double[0];
+            publish(empty, false);
+            return;
+        }
+        double sMax = 0;
+        for (double v : signals) sMax = Math.max(sMax, v);
+
+        double h = meta.seconds * effectiveIso / 100.0;
+        double minH = tMin * isoMin / 100.0;
+        double maxH = tMax * isoMax / 100.0;
+
+        Reading reading = new Reading();
+        reading.reference = ref;
+        reading.phoneSeconds = meta.seconds;
+        reading.phoneIso = meta.iso;
+        reading.label = engineLabel();
+        reading.signal = sMax;
+        reading.pointX = px;
+        reading.pointY = py;
+
+        if (clipped || sMax > 0.9) {
+            reading.saturated = true;
+            reading.ev100 = ema;
+            steer(Math.max(minH, h / 8));
+            publish(reading, true);
+            return;
+        }
+        // Keep the brightest point two stops above the reference: room below clipping, and dark points stay
+        // as high above the noise floor as possible.
+        steer(ExposureMath.clamp(h * 4 * ref / Math.max(sMax, 1e-5), minH, maxH));
+
+        double[] evs = new double[signals.length];
+        boolean[] below = new boolean[signals.length];
+        for (int i = 0; i < signals.length; i++) {
+            double si = Math.max(signals[i], 1e-5);
+            evs[i] = ExposureMath.sceneEv100(aperture, meta.seconds, effectiveIso, si, ref);
+            below[i] = si < ref / 64;
+        }
+        if (pointEma == null || pointEma.length != evs.length) {
+            pointEma = evs.clone();
+            pointEmaCount = 1;
+        } else {
+            boolean jump = false;
+            for (int i = 0; i < evs.length; i++) if (Math.abs(evs[i] - pointEma[i]) > 0.7) jump = true;
+            if (jump) {
+                pointEma = evs.clone();
+                pointEmaCount = 1;
+            } else {
+                for (int i = 0; i < evs.length; i++) pointEma[i] += 0.25 * (evs[i] - pointEma[i]);
+                pointEmaCount++;
+            }
+        }
+        double sum = 0;
+        for (double e : pointEma) sum += e;
+        ema = sum / pointEma.length;
+        reading.ev100 = ema;
+        reading.pointEv = pointEma.clone();
+        reading.pointBelowRange = below;
+        boolean trusted = sMax >= ref / 2 && sMax <= 0.8;
+        reading.stable = pointEmaCount >= 4 && trusted;
+        reading.belowRange = h >= maxH * 0.9 && sMax < ref / 16;
+        publish(reading, false);
+    }
+
+    /** Centre of zone (col, row) of a sensor-oriented grid, in normalized display coordinates. */
+    private float[] displayPointOfCell(int col, int row, int cols, int rows) {
+        float x = (col + 0.5f) / cols;
+        float y = (row + 0.5f) / rows;
+        switch (((sensorOrientation % 360) + 360) % 360) {
+            case 90:
+                return new float[]{1f - y, x};
+            case 180:
+                return new float[]{1f - x, 1f - y};
+            case 270:
+                return new float[]{y, 1f - x};
+            default:
+                return new float[]{x, y};
+        }
+    }
+
     /** Moves the phone exposure towards [desiredH] when it is more than about a third of a stop away. */
     private void steer(double desiredH) {
         if (Double.isNaN(requestedH) || Math.abs(ExposureMath.log2(desiredH / requestedH)) > 0.4) {
@@ -842,6 +1029,8 @@ final class MeterEngine {
     private void resetAverage() {
         ema = Double.NaN;
         emaCount = 0;
+        pointEma = null;
+        pointEmaCount = 0;
     }
 
     private void publish(Reading reading, boolean force) {
