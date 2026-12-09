@@ -116,7 +116,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private HistogramView histView;
     private TextureView textureView;
     private SpotOverlay overlay;
-    private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus;
+    private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
     private NumberPicker evWheel, isoWheel, compWheel, filterWheel;
@@ -418,7 +418,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
         });
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        vp.setMargins(0, dp(10), 0, dp(22));
+        vp.setMargins(0, dp(10), 0, dp(16));
         panel.addView(viewer, vp);
 
         previewBox = new CoverFrame(this);
@@ -488,14 +488,19 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         measureTitle.setGravity(Gravity.CENTER);
         measureStatus = text("", T_SMALL, MUTED_INK);
         measureStatus.setGravity(Gravity.CENTER);
-        measureStatus.setMaxLines(2);
+        // Always two lines tall, so the title never moves when the status text changes.
+        measureStatus.setLines(2);
+        measureStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         measureStatus.setPadding(0, dp(3), 0, 0);
         measureTexts.addView(measureTitle);
         measureTexts.addView(measureStatus);
         measure.addView(measureTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        View balance = new View(this);
-        measure.addView(balance, new LinearLayout.LayoutParams(dp(64), dp(30)));
-        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+        busyText = text("测量中", T_SMALL, MUTED_INK);
+        busyText.setGravity(Gravity.CENTER);
+        busyText.setSingleLine(true);
+        busyText.setVisibility(View.INVISIBLE);
+        measure.addView(busyText, new LinearLayout.LayoutParams(dp(64), dp(30)));
+        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
 
         // ---- Wheels
         FrameLayout wheels = new FrameLayout(this);
@@ -523,7 +528,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         hp.height = dp(32);
         rest.addView(highlight, hp);
         band.addView(rest, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 3f));
-        wheels.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
+        wheels.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
 
         LinearLayout pickers = new LinearLayout(this);
         pickers.setOrientation(LinearLayout.HORIZONTAL);
@@ -560,12 +565,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             save();
             refreshReading();
         });
-        pickers.addView(evWheel, new LinearLayout.LayoutParams(0, dp(132), 0.8f));
-        pickers.addView(isoWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
-        pickers.addView(compWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
-        pickers.addView(filterWheel, new LinearLayout.LayoutParams(0, dp(132), 1f));
-        wheels.addView(pickers, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
-        panel.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)));
+        pickers.addView(evWheel, new LinearLayout.LayoutParams(0, dp(108), 0.8f));
+        pickers.addView(isoWheel, new LinearLayout.LayoutParams(0, dp(108), 1f));
+        pickers.addView(compWheel, new LinearLayout.LayoutParams(0, dp(108), 1f));
+        pickers.addView(filterWheel, new LinearLayout.LayoutParams(0, dp(108), 1f));
+        wheels.addView(pickers, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
+        panel.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
 
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.HORIZONTAL);
@@ -1186,12 +1191,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (points != null) lines.add(points);
         MeterEngine.Reading r = lastReading;
         double ev = liveEv();
+        boolean busy = r == null || r.saturated || !r.stable || Double.isNaN(ev);
+        boolean dark = r != null && r.belowRange;
+        busyText.setVisibility(busy && !dark ? View.VISIBLE : View.INVISIBLE);
         if (r != null) {
             String state;
             if (r.saturated) state = "画面过亮，正在调整";
             else if (r.belowRange) state = "光线低于测量下限";
-            else if (Double.isNaN(ev)) state = "测量中";
-            else state = String.format(Locale.US, "实时 EV %.1f%s", ev, r.stable ? "" : " · 测量中");
+            else if (Double.isNaN(ev)) state = "实时 EV —";
+            else state = String.format(Locale.US, "实时 EV %.1f", ev);
             lines.add(state);
             if (r.gainRaised) lines.add("极暗：手机已提高 ISO，建议用参考表核对");
         } else if (modeIndex == MeterEngine.METER_MULTI && multiPoints.isEmpty()) {
