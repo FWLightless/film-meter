@@ -75,37 +75,29 @@ public final class ExposureMath {
         }
     }
 
-    /** Base phone exposure: 50 ms is a whole number of flicker half-periods for both 50 Hz and 60 Hz mains. */
-    public static final double BASE_SECONDS = 0.05;
-
     /**
-     * Picks phone sensor settings that deliver [h] ISO-100 seconds. Gain moves first around a 50 ms shutter;
-     * the shutter only gets longer once gain is at its ceiling, and only gets shorter once gain is at its floor.
-     * When [flickerHalfPeriod] is positive, shutter times shorter than the base are rounded down to a whole number
-     * of half-periods (1/120 s for 60 Hz, 1/100 s for 50 Hz) so artificial light does not beat with the exposure.
+     * Picks phone sensor settings that deliver [h] ISO-100 seconds.
+     *
+     * Gain stays at the sensor's base ISO and only the shutter time changes, because phones' reported ISO does not
+     * always match the gain actually applied (a OnePlus 15R read about half a stop low at ISO 450 against ISO 110),
+     * while shutter time is exact. Gain only rises once the shutter reaches [tMax], in very dark scenes.
+     * When [flickerHalfPeriod] is positive, shutter times are rounded down to a whole number of half-periods
+     * (1/120 s for 60 Hz, 1/100 s for 50 Hz) so artificial light does not beat with the exposure.
      */
     public static Setting choose(double h, int isoMin, int isoMax, double tMin, double tMax,
                                  double flickerHalfPeriod) {
-        double t = Math.min(BASE_SECONDS, tMax);
-        double iso = h * 100.0 / t;
-        if (iso > isoMax) {
-            iso = isoMax;
-            t = clamp(h * 100.0 / iso, tMin, tMax);
-        } else if (iso < isoMin) {
-            iso = isoMin;
-            t = h * 100.0 / iso;
+        double iso = isoMin;
+        double t = h * 100.0 / iso;
+        if (t > tMax) {
+            t = tMax;
+            iso = clamp(h * 100.0 / t, isoMin, isoMax);
+        } else {
             if (flickerHalfPeriod > 0 && t >= flickerHalfPeriod) {
-                double snapped = Math.floor(t / flickerHalfPeriod + 1e-9) * flickerHalfPeriod;
-                double snappedIso = h * 100.0 / snapped;
-                if (snappedIso <= isoMax) {
-                    t = snapped;
-                    iso = snappedIso;
-                }
+                t = Math.floor(t / flickerHalfPeriod + 1e-9) * flickerHalfPeriod;
             }
             t = clamp(t, tMin, tMax);
         }
-        int isoInt = (int) Math.round(clamp(iso, isoMin, isoMax));
-        return new Setting(t, isoInt);
+        return new Setting(t, (int) Math.round(clamp(iso, isoMin, isoMax)));
     }
 
     public static double clamp(double v, double lo, double hi) {

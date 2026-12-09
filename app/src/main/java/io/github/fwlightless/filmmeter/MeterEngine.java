@@ -100,6 +100,8 @@ final class MeterEngine {
         String label = "";
         /** RAW only: whether the lens shading map was available to correct vignetting. */
         boolean shadingCorrected;
+        /** The scene was too dark for base ISO, so phone gain was raised; its accuracy is unverified. */
+        boolean gainRaised;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
         /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
@@ -937,6 +939,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.gainRaised = meta.iso > isoMin * 1.15;
 
         if (saturated) {
             reading.saturated = true;
@@ -1033,6 +1036,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.signal = sMax;
         reading.pointX = px;
         reading.pointY = py;

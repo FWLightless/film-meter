@@ -54,36 +54,29 @@ public class ExposureMathTest {
     }
 
     @Test
-    public void ladderUsesBaseShutterInMidRange() {
-        double h = 0.05 * 800 / 100.0;
-        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
-        assertEquals(0.05, s.seconds, EPS);
-        assertEquals(800, s.iso);
-    }
-
-    @Test
-    public void ladderExtendsShutterWhenDark() {
-        double h = 0.25 * 6400 / 100.0;
-        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
-        assertEquals(6400, s.iso);
-        assertEquals(0.25, s.seconds, 1e-9);
-        // Beyond the cap the shutter stops at tMax.
-        ExposureMath.Setting capped = ExposureMath.choose(h * 10, 100, 6400, 1e-4, 0.5, 1.0 / 120);
-        assertEquals(0.5, capped.seconds, EPS);
-    }
-
-    @Test
-    public void ladderSnapsToFlickerWhenBright() {
-        // Wants 0.03 s at ISO 100: snapped down to 3/120 = 0.025 s, ISO raised to keep H.
-        double h = 0.03;
-        ExposureMath.Setting s = ExposureMath.choose(h, 100, 6400, 1e-4, 0.5, 1.0 / 120);
-        assertEquals(0.025, s.seconds, 1e-9);
-        assertEquals(120, s.iso);
-        assertEquals(h, s.h(), 0.001);
-        // Very bright: shorter than a half period, no snapping.
-        ExposureMath.Setting b = ExposureMath.choose(0.001, 100, 6400, 1e-4, 0.5, 1.0 / 120);
-        assertEquals(0.001, b.seconds, 1e-9);
+    public void ladderKeepsBaseIsoAndChangesTime() {
+        // Dim room: 0.15 s at ISO 100.
+        ExposureMath.Setting s = ExposureMath.choose(0.15, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(100, s.iso);
+        assertEquals(18.0 / 120, s.seconds, 1e-9);
+        // Bright room: still ISO 100, shutter snapped to whole flicker half-periods.
+        ExposureMath.Setting b = ExposureMath.choose(0.03, 100, 6400, 1e-4, 0.5, 1.0 / 120);
         assertEquals(100, b.iso);
+        assertEquals(3.0 / 120, b.seconds, 1e-9);
+        // Daylight: shorter than a half period, no snapping.
+        ExposureMath.Setting d = ExposureMath.choose(0.001, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(100, d.iso);
+        assertEquals(0.001, d.seconds, 1e-9);
+    }
+
+    @Test
+    public void ladderRaisesGainOnlyPastTheLongestShutter() {
+        ExposureMath.Setting s = ExposureMath.choose(2.0, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.5, s.seconds, 1e-9);
+        assertEquals(400, s.iso);
+        ExposureMath.Setting capped = ExposureMath.choose(1000, 100, 6400, 1e-4, 0.5, 1.0 / 120);
+        assertEquals(0.5, capped.seconds, 1e-9);
+        assertEquals(6400, capped.iso);
     }
 
     @Test

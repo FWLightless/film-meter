@@ -504,6 +504,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 if ("RAW".equals(engineLabel)) {
                     diag.append(lastReading.shadingCorrected ? " · 暗角已校正" : " · 无暗角数据");
                 }
+                if (lastReading.gainRaised) {
+                    diag.append("\n光线极暗，手机已提高 ISO：这台手机高 ISO 下的增益可能不准，建议用参考表核对");
+                }
             }
             if (fineSixths != 0) {
                 diag.append(String.format(Locale.US, "\n微调 %+.2f 档", fineSixths / 6.0));
