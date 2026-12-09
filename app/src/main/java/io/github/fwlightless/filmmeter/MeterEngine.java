@@ -248,6 +248,13 @@ final class MeterEngine {
                 ? null : new double[]{rg1, rg2, stops};
     }
 
+    private volatile double highlightPlacement = ExposureMath.HIGHLIGHT_PLACEMENT_STOPS;
+
+    /** Stops above mid-grey at which highlight priority places the brightest 1% of the frame. */
+    void setHighlightPlacement(double stops) {
+        highlightPlacement = stops;
+    }
+
     void setShadingMode(boolean on) {
         shadingMode = on;
     }
@@ -1350,7 +1357,7 @@ final class MeterEngine {
                                 / scale;
                         highlightClipped = p95 > 0.9;
                         // The highlight should land HIGHLIGHT_PLACEMENT_STOPS above mid-grey.
-                        m = p95 / Math.pow(2, ExposureMath.HIGHLIGHT_PLACEMENT_STOPS);
+                        m = p95 / Math.pow(2, highlightPlacement);
                     }
                     break;
                 default:

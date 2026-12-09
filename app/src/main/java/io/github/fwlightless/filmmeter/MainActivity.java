@@ -118,6 +118,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private SpotOverlay overlay;
     private boolean lumaMode = false;
     private boolean shadingMode = true;
+    private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
+    private int highlightPlace = 1;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
@@ -237,6 +239,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         histogram = prefs.getBoolean("histogram", false);
         lumaMode = prefs.getBoolean("lumaMode2", false);
         shadingMode = prefs.getBoolean("shadingMode", true);
+        highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
         compLocked = prefs.getBoolean("compLocked", false);
@@ -299,6 +302,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("histogram", histogram)
                 .putBoolean("lumaMode2", lumaMode)
                 .putBoolean("shadingMode", shadingMode)
+                .putInt("highlightPlace", highlightPlace)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
                 .putBoolean("compLocked", compLocked)
@@ -890,6 +894,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             engine.setReference(reference);
             engine.setLuminanceMode(lumaMode);
             engine.setShadingMode(shadingMode);
+            engine.setHighlightPlacement(HIGHLIGHT_PLACES[highlightPlace]);
             applyColourCalibration();
             double[][] lin = loadLinearity(key);
             engine.setLinearity(lin == null ? null : lin[0], lin == null ? null : lin[1]);
@@ -1696,6 +1701,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
             LinearLayout meter = card("测光");
             meter.addView(valueRow("测光模式", MODE_NAMES[modeIndex], "选择", v -> showModePage()));
+            meter.addView(divider());
+            meter.addView(caption("高光优先：最亮处放在中灰以上（越小越保高光）"));
+            meter.addView(segmented(new String[]{"+1½ 档", "+2 档", "+2½ 档"}, highlightPlace, i -> {
+                highlightPlace = i;
+                save();
+                if (engine != null) engine.setHighlightPlacement(HIGHLIGHT_PLACES[i]);
+            }));
             meter.addView(divider());
             meter.addView(valueRow("校准", calibrated ? "已校准" : "未校准", "校准", v -> showCalibration()));
             meter.addView(caption("防频闪（北美 60Hz）"));
