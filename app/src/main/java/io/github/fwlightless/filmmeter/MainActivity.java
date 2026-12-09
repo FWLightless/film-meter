@@ -1272,6 +1272,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             else if (r.belowRange) state = "光线低于测量下限";
             else if (Double.isNaN(ev)) state = "实时 EV —";
             else state = String.format(Locale.US, "实时 EV %.1f", ev);
+            // Show any colour correction on the main screen, so every screenshot carries it.
+            if (Math.abs(r.colourStops) >= 0.05) {
+                state += String.format(Locale.US, " · 光色修正 %+.1f", r.colourStops);
+            }
+            if (!Double.isNaN(r.redGreen)) state += String.format(Locale.US, " · R/G %.2f", r.redGreen);
             lines.add(state);
             if (r.gainRaised) lines.add("极暗：手机已提高 ISO，建议用参考表核对");
         } else if (modeIndex == MeterEngine.METER_MULTI && multiPoints.isEmpty()) {
