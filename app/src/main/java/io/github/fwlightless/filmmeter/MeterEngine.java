@@ -436,32 +436,41 @@ final class MeterEngine {
     private void finishLinearity() {
         linTesting = false;
         applyRequest();
-        // Reference: the longest exposure up to 1/30 s with enough signal to trust.
+        // Reference: the shortest exposure with enough signal to trust. Daylight calibration and bright scenes
+        // run at short exposures, so everything longer is compared against that.
         double[] ref = null;
         for (double[] sample : linSamples) {
-            if (sample[0] <= 1 / 30.0 * 1.01 && sample[1] >= 0.006 && sample[1] <= 0.7) ref = sample;
+            if (sample[1] >= 0.008 && sample[1] <= 0.7 && sample[2] <= 0.02) {
+                ref = sample;
+                break;
+            }
         }
         if (ref == null) {
             postLinearity(false, null, null, linSamples.isEmpty() ? "没有拿到稳定的画面，请保持不动再试"
-                    : "画面太亮：请对着更暗一些的墙面（室内灯光下、离灯远一点）再试");
+                    : "画面太暗或太亮，请换一面亮度适中的墙再试");
+            return;
+        }
+        if (ref[0] > 1 / 60.0 * 1.01) {
+            postLinearity(false, null, null, String.format(java.util.Locale.US,
+                    "画面太暗：最短只能从 %s 开始比。请离灯近一些，找一面索尼读数在 f/2.8、ISO 400 下约 1/30～1/60 的墙再试",
+                    ExposureMath.formatDuration(ref[0])));
             return;
         }
         List<double[]> good = new ArrayList<>();
         for (double[] sample : linSamples) {
-            if (sample[1] < 0.006 || sample[1] > 0.7 || sample[2] > 0.02) continue;
+            if (sample[0] < ref[0] || sample[1] > 0.7 || sample[2] > 0.02) continue;
             double e = (sample[1] / sample[0]) / (ref[1] / ref[0]);
             good.add(new double[]{sample[0], e});
         }
-        if (good.isEmpty() || good.get(good.size() - 1)[0] < 1 / 8.0 * 0.99) {
-            postLinearity(false, null, null, "画面太亮，长曝光会过曝：请对着更暗一些的墙面再试");
+        if (good.size() < 3 || good.get(good.size() - 1)[0] < 1 / 8.0 * 0.99) {
+            postLinearity(false, null, null, "画面太亮，长曝光会过曝：请对着稍暗一些的墙再试");
             return;
         }
         double[] t = new double[good.size()];
         double[] e = new double[good.size()];
         for (int i = 0; i < t.length; i++) {
             t[i] = good.get(i)[0];
-            // Short exposures are the reference; only ever correct long ones downwards.
-            e[i] = t[i] <= ref[0] ? 1.0 : ExposureMath.clamp(good.get(i)[1], 0.2, 1.05);
+            e[i] = ExposureMath.clamp(good.get(i)[1], 0.25, 2.0);
         }
         setLinearity(t, e);
         postLinearity(true, t, e, null);

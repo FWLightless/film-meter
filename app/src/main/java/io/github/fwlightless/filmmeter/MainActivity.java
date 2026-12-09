@@ -911,7 +911,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private String linearitySummary(double[] t, double[] e) {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < t.length; i++) {
-            if (t[i] < 1 / 30.0 * 1.01) continue;
             out.add(String.format(Locale.US, "%s %+.1f", ExposureMath.formatDuration(t[i]), ExposureMath.log2(e[i])));
         }
         return out.isEmpty() ? "无长曝光数据" : String.join(" · ", out) + " 档";
@@ -923,7 +922,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             new AlertDialog.Builder(this).setTitle("长曝光检查失败").setMessage(message).setPositiveButton("好", null).show();
             return;
         }
-        if (engineKey != null) {
+        double worstStops = 0;
+        for (double v : e) worstStops = Math.max(worstStops, Math.abs(ExposureMath.log2(v)));
+        boolean apply = worstStops >= 0.15;
+        if (!apply) {
+            if (engineKey != null) prefs.edit().remove("lin_" + engineKey).apply();
+            if (engine != null) engine.setLinearity(null, null);
+        }
+        if (apply && engineKey != null) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < t.length; i++) {
                 if (i > 0) sb.append(',');
@@ -931,11 +937,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
             prefs.edit().putString("lin_" + engineKey, sb.toString()).apply();
         }
-        double worst = 1;
-        for (double v : e) worst = Math.min(worst, v);
-        String note = "实际进光（相对短曝光）：\n" + linearitySummary(t, e)
-                + (worst < 0.89 ? "\n\n手机的长曝光确实偏短，已自动修正，暗处读数会更准。"
-                : "\n\n长曝光基本准确，不需要修正。");
+        String note = "实际进光（相对 " + ExposureMath.formatDuration(t[0]) + "）：\n" + linearitySummary(t, e)
+                + (apply ? "\n\n不同曝光时间进光不成比例，已自动修正，暗处读数会更准。"
+                : "\n\n各档都在 0.15 档以内，不需要修正（已清除旧的修正）。");
         new AlertDialog.Builder(this).setTitle("长曝光检查完成").setMessage(note).setPositiveButton("好", null).show();
     }
 
@@ -2129,8 +2133,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
         LinearLayout lin = card("长曝光检查");
         double[][] linNow = loadLinearity(engineKey);
-        lin.addView(text("暗处读数偏差时用。对着一面均匀、偏暗的墙（室内灯光下，离灯远一些），手机放稳不动约 10 秒。"
-                + "会从 1/120 秒到 1/2 秒逐级曝光，检查长曝光是否真的进了那么多光，并自动修正。", 13, MUTED));
+        lin.addView(text("暗处读数偏差时用。对着一面均匀、亮度适中的墙（索尼在 f/2.8、ISO 400 下约 1/30～1/60），"
+                + "手机放稳不动约 10 秒。会从 1/120 秒起逐级加长曝光，检查进光是否与时间成正比，并自动修正。", 13, MUTED));
         lin.addView(text(linNow == null ? "尚未检查" : "当前：" + linearitySummary(linNow[0], linNow[1]), 13, Color.WHITE));
         lin.addView(outlineButton("开始检查", v -> {
             if (engine != null) {
