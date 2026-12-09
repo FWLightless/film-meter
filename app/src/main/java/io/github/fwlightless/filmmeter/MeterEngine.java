@@ -116,6 +116,8 @@ final class MeterEngine {
         double colourStops;
         /** Red / green ratio of the measured area, black removed. */
         double redGreen = Double.NaN;
+        double blueGreen = Double.NaN;
+        String lumaSource;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
         /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
@@ -228,6 +230,7 @@ final class MeterEngine {
     /** Weights turning black-subtracted (R, G, B) into luminance, scaled so a daylight grey gives Y = G. */
     private double[] lumaWeights;
     private volatile boolean lumaMode = true;
+    private String lumaSource = "无";
     private boolean boostSupported;
     private boolean zoomRatioSupported;
     private boolean afContinuous;
@@ -578,6 +581,17 @@ final class MeterEngine {
         if (white != null && white > 0) staticWhite = white;
         lumaWeights = luminanceWeights(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1),
                 chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1));
+        lumaSource = "相机矩阵1";
+        if (lumaWeights == null) {
+            lumaWeights = luminanceWeights(chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2),
+                    chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2));
+            lumaSource = "相机矩阵2";
+        }
+        if (lumaWeights == null) {
+            // Typical Bayer sensor (from a published DNG colour matrix): good to about a tenth of a stop.
+            lumaWeights = new double[]{0.953, 0.893, -0.295};
+            lumaSource = "通用矩阵";
+        }
         BlackLevelPattern pattern = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
         if (pattern != null) {
             staticBlack = new double[]{
@@ -1223,13 +1237,14 @@ final class MeterEngine {
 
     private double lastColourStops;
     private double lastRedGreen = Double.NaN;
+    private double lastBlueGreen = Double.NaN;
 
     /** Luminance / green for the measured area, or 0 to leave green alone. */
     private double colourFactor(FrameStat stat, double[] blackCells) {
         lastRedGreen = Double.NaN;
         double[] w = lumaWeights;
         int[][] rb = redBlueOffsets();
-        if (w == null || rb == null || Double.isNaN(stat.rMean) || blackCells == null || blackCells.length != 4) {
+        if (rb == null || Double.isNaN(stat.rMean) || blackCells == null || blackCells.length != 4) {
             return 0;
         }
         double r = stat.rMean - blackCells[rb[0][1] * 2 + rb[0][0]];
@@ -1237,7 +1252,8 @@ final class MeterEngine {
         double g = stat.gMean - greenBlack(blackCells);
         if (!(g > 2)) return 0;
         lastRedGreen = r / g;
-        if (!lumaMode) return 0;
+        lastBlueGreen = b / g;
+        if (!lumaMode || w == null) return 0;
         double y = w[0] * r + w[1] * g + w[2] * b;
         double k = y / g;
         return k > 0.25 && k < 4 ? k : 0;
@@ -1341,6 +1357,8 @@ final class MeterEngine {
         reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
+        reading.blueGreen = lastBlueGreen;
+        reading.lumaSource = lumaSource;
 
         if (saturated) {
             reading.saturated = true;
@@ -1445,6 +1463,8 @@ final class MeterEngine {
         reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
+        reading.blueGreen = lastBlueGreen;
+        reading.lumaSource = lumaSource;
         reading.signal = sMax;
         reading.pointX = px;
         reading.pointY = py;

@@ -1750,8 +1750,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if ("RAW".equals(engineLabel)) sb.append(r.shadingCorrected ? " · 暗角已校正" : " · 无暗角数据");
             if (r.gainRaised) sb.append("\n已提高手机 ISO（高 ISO 增益未经验证）");
             if (!Double.isNaN(r.redGreen)) {
-                sb.append(String.format(Locale.US, "\n光色 R/G %.2f · 亮度修正 %+.2f 档%s", r.redGreen, r.colourStops,
-                        lumaMode ? "" : "（已关闭）"));
+                sb.append(String.format(Locale.US, "\n光色 R/G %.2f B/G %.2f · 亮度修正 %+.2f 档 · %s%s", r.redGreen,
+                        r.blueGreen, r.colourStops, r.lumaSource, lumaMode ? "" : "（已关闭）"));
+            } else {
+                sb.append("\n光色：没有拿到红蓝通道数据");
             }
         }
         sb.append(String.format(Locale.US, "\n微调 %+.2f 档 · 取景放大 %.2f×", fineSixths / 6.0, zoom()));
