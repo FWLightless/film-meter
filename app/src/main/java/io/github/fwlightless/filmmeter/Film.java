@@ -118,20 +118,6 @@ public final class Film {
     }
 
     /** One line describing the reciprocity data, in Chinese. */
-    public String reciprocitySummary() {
-        switch (kind) {
-            case POWER:
-                return String.format(Locale.US, "%s以内无需补偿，更长按厂商公式 Tc = Tm^%.2f 补偿",
-                        seconds(threshold), power);
-            case TABLE:
-                return "按厂商时间表补偿（表内各点之间为插值估算）";
-            case RANGE:
-                return seconds(minSeconds) + " 到 " + seconds(maxSeconds) + " 无需补偿，超出范围请查厂商资料";
-            default:
-                return "没有官方倒易律数据，1 秒以上的曝光请自行测试";
-        }
-    }
-
     private static String seconds(double s) {
         if (s >= 60) return String.format(Locale.US, "%.0f 分钟", s / 60);
         if (s >= 1) return String.format(Locale.US, "%.0f 秒", s);
@@ -237,7 +223,7 @@ public final class Film {
         f.add(power("CineStill", "50D", 50, CINE, 1.3, 0, "日光型；可在 EI 12–100 拍摄；" + csNote, CINESTILL_RECIP));
         f.add(power("CineStill", "400D", 400, NEGATIVE, 1.3, 0, "日光型；" + csNote, CINESTILL_RECIP));
         f.add(power("CineStill", "800T", 800, CINE, 1.3, 0, "灯光型，光源周围有红色光晕；" + csNote, CINESTILL_RECIP));
-        f.add(power("CineStill", "Red Rum 200", 200, NEGATIVE, 1.3, 0, "红调实验片（120）；" + csNote, CINESTILL_RECIP));
+        f.add(power("CineStill", "Red Rum 200", 200, NEGATIVE, 1.3, 0, "红调胶片（120）；" + csNote, CINESTILL_RECIP));
 
         // Reflx Lab: respooled Kodak Vision3 and other stocks. No published reciprocity data; the Vision3 ones
         // use the same rule of thumb as CineStill's Vision3 films.
@@ -261,7 +247,7 @@ public final class Film {
         f.add(power("Reflx Lab", "50D", 50, CINE, 1.3, 0,
                 "Vision3 50D 原片，需 ECN-2 冲洗；日光型；" + rlNote, REFLX));
         f.add(none("Reflx Lab", "Pro 100", 100, NEGATIVE, "Kodak Aerocolor IV 2460，C-41 冲洗", REFLX));
-        f.add(none("Reflx Lab", "Diablo 100", 100, NEGATIVE, "红调实验片，C-41 冲洗", REFLX));
+        f.add(none("Reflx Lab", "Diablo 100", 100, NEGATIVE, "红调胶片，C-41 冲洗", REFLX));
         f.add(none("Reflx Lab", "100R", 100, SLIDE, "彩色反转片（110 画幅），E-6 冲洗", REFLX));
         f.add(none("Reflx Lab", "Pan 400", 400, BW, "", REFLX));
         f.add(none("Reflx Lab", "Double X 5222", 250, BW, "Eastman Double-X 5222，日光 EI 250", REFLX));

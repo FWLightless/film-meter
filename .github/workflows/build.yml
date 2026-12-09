@@ -24,23 +24,23 @@ jobs:
       - name: Test and build
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk FilmMeter.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Lightless.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FilmMeter-apk
-          path: FilmMeter.apk
+          name: Lightless-apk
+          path: Lightless.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: 胶片测光 build ${{ github.run_number }}
+          name: Lightless build ${{ github.run_number }}
           body: |
-            在手机上下载 FilmMeter.apk 安装即可。新版本可以直接覆盖安装，校准数据会保留。
+            在手机上下载 Lightless.apk 安装即可。新版本可以直接覆盖安装，校准数据会保留。
             提交：${{ github.sha }}
-          files: FilmMeter.apk
+          files: Lightless.apk
           make_latest: true

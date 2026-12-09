@@ -13,11 +13,12 @@ android {
         minSdk 30
         targetSdk 35
         versionCode buildNumber
-        versionName "0.1.${buildNumber}"
+        versionName "1.0.${buildNumber}"
     }
 
     signingConfigs {
-        // A fixed, non-secret debug key so every build installs over the previous one.
+        // A fixed, non-secret key so every build, debug or release, installs over the previous one and keeps the
+        // calibration.
         debug {
             storeFile rootProject.file('keystore/debug.keystore')
             storePassword 'android'
@@ -29,6 +30,10 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
         }
     }
 

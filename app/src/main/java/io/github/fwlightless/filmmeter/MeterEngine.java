@@ -53,7 +53,7 @@ import java.util.concurrent.Executor;
  * reading is most precise.
  */
 final class MeterEngine {
-    private static final String TAG = "FilmMeter";
+    private static final String TAG = "Lightless";
 
     static final int METER_SPOT = 0;
     /**

@@ -185,7 +185,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .setAction(android.content.Intent.ACTION_MAIN)
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER);
         android.content.pm.ShortcutInfo info = new android.content.pm.ShortcutInfo.Builder(this, "meter")
-                .setShortLabel("胶片测光")
+                .setShortLabel("Lightless")
                 .setIcon(android.graphics.drawable.Icon.createWithAdaptiveBitmap(launcherBitmap()))
                 .setIntent(launch)
                 .build();
@@ -466,9 +466,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         });
         lockIcon = icon(IconView.LOCK_OPEN, v -> {
             live = !live;
+            measurePending = false;
             save();
             refreshAll();
-            Toast.makeText(this, live ? "实时：刻度跟随读数" : "锁定：点「测光」更新读数", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, live ? "实时：刻度跟随读数" : "锁定：点 Measure 更新读数", Toast.LENGTH_SHORT).show();
         });
         formatText.setGravity(Gravity.CENTER_VERTICAL);
         tools.addView(formatText, new LinearLayout.LayoutParams(0, dp(34), 1f));
@@ -543,6 +544,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         evWheel = wheel(evNames(), (p, o, n) -> {
             scaleEv = EV_MIN + n / 3.0;
             measuredReading = null;
+            measurePending = false;
             if (live) {
                 live = false;
                 refreshLockIcon();
@@ -850,6 +852,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }
         engineKey = null;
         lastReading = null;
+        measurePending = false;
     }
 
     @Override
@@ -970,7 +973,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 overlay.setZoneEv(null);
             }
         }
-        if (measurePending && reading.stable && !reading.saturated) measure();
+        if (measurePending) {
+            boolean waitedLong = android.os.SystemClock.uptimeMillis() - measurePendingSince > MEASURE_WAIT_MS;
+            if ((reading.stable && !reading.saturated) || waitedLong) measure(waitedLong);
+        }
         boolean first = Double.isNaN(scaleEv) && reading.stable;
         double next = reading.ev100 + fineSixths / 6.0;
         // Live: ignore changes under about a sixth of a stop, so a reading sitting between two third-stop values does
@@ -1205,19 +1211,28 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     /** Set when Measure is pressed while the reading is still settling; the next stable reading is taken. */
     private boolean measurePending;
+    private long measurePendingSince;
+    /** How long Measure waits for a settled reading before taking what there is (a scene can stay unsettled). */
+    private static final long MEASURE_WAIT_MS = 2000;
 
     private void measure() {
+        measure(false);
+    }
+
+    private void measure(boolean force) {
         double ev = liveEv();
-        if (lastReading != null && (!lastReading.stable || lastReading.saturated)) {
+        if (!force && lastReading != null && (!lastReading.stable || lastReading.saturated)) {
+            if (!measurePending) measurePendingSince = android.os.SystemClock.uptimeMillis();
             measurePending = true;
             measureTitle.setText("…");
             return;
         }
+        measurePending = false;
         if (Double.isNaN(ev)) {
+            refreshLockIcon();
             Toast.makeText(this, "还没有读数", Toast.LENGTH_SHORT).show();
             return;
         }
-        measurePending = false;
         measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
         refreshLockIcon();
         scaleEv = ev;
@@ -1768,12 +1783,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }));
             String lens = cameraIds != null && cameraIndex < cameraIds.size() ? cameraIds.get(cameraIndex) : "?";
             meter.addView(divider());
-            meter.addView(switchRow("按亮度测光（实验）", lumaMode, on -> {
+            meter.addView(switchRow("按亮度测光", lumaMode, on -> {
                 lumaMode = on;
                 save();
                 if (engine != null) engine.setLuminanceMode(on);
             }));
-            meter.addView(switchRow("暗角校正（实验）", shadingMode, on -> {
+            meter.addView(switchRow("暗角校正", shadingMode, on -> {
                 shadingMode = on;
                 save();
                 if (engine != null) engine.setShadingMode(on);
@@ -1911,7 +1926,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 list.addView(listItem("＋ 自定义胶卷", "填写名称、ISO 和倒易律指数", false, null, v -> showCustomFilm(d[0])));
             }
             for (Film f : all) {
-                String hay = (f.displayName() + " " + f.type + " " + f.iso).toLowerCase(Locale.ROOT);
+                // "Reflex" is a common misspelling of Reflx.
+                String hay = (f.displayName() + " " + f.type + " " + f.iso
+                        + (f.brand.startsWith("Reflx") ? " reflex" : "")).toLowerCase(Locale.ROOT);
                 if (!q.isEmpty() && !hay.contains(q)) continue;
                 list.addView(listItem(f.displayName(), f.type + "  ISO " + f.iso,
                         current != null && current.id.equals(f.id), f.kind != Film.Kind.NONE ? "倒易律" : null, v -> {
