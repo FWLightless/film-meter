@@ -110,6 +110,8 @@ final class MeterEngine {
         String label = "";
         /** RAW only: whether the lens shading map was available to correct vignetting. */
         boolean shadingCorrected;
+        /** Shading gain the phone reports for the measured area (whether or not it is applied). */
+        double shadingGain = Double.NaN;
         /** The scene was too dark for base ISO, so phone gain was raised; its accuracy is unverified. */
         boolean gainRaised;
         /** Luminance correction applied for the light's colour, in stops (0 when off or unknown). */
@@ -230,6 +232,12 @@ final class MeterEngine {
     /** Weights turning black-subtracted (R, G, B) into luminance, scaled so a daylight grey gives Y = G. */
     private double[] lumaWeights;
     private volatile boolean lumaMode = false;
+    private volatile boolean shadingMode = true;
+    private double lastShadingCentre = Double.NaN;
+
+    void setShadingMode(boolean on) {
+        shadingMode = on;
+    }
     private String lumaSource = "无";
     private boolean boostSupported;
     private boolean zoomRatioSupported;
@@ -1286,7 +1294,9 @@ final class MeterEngine {
             scale = 255.0;
             effectiveIso = meta.iso * meta.boost / 100.0;
         }
-        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
+        LensShadingMap shading = MODE_RAW.equals(mode) && shadingMode ? meta.shading : null;
+        lastShadingCentre = MODE_RAW.equals(mode) && meta.shading != null
+                ? zoneGain(meta.shading, stat.area, 0, 0, 1, 1) : Double.NaN;
         if (linTesting) {
             collectLinearity(meta, (stat.mean - black) / scale * zoneGain(shading, stat.area, 0, 0, 1, 1), stat);
             return;
@@ -1357,6 +1367,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.shadingGain = lastShadingCentre;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.colourStops = lastColourStops;
@@ -1400,7 +1411,7 @@ final class MeterEngine {
     private int pointEmaCount;
 
     private void processPoints(FrameMeta meta, FrameStat stat, double black, double scale, double effectiveIso) {
-        LensShadingMap shading = MODE_RAW.equals(mode) ? meta.shading : null;
+        LensShadingMap shading = MODE_RAW.equals(mode) && shadingMode ? meta.shading : null;
         double ref = reference;
         if (!(ref > 0)) return;
         double[] signals;
@@ -1463,6 +1474,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.shadingGain = lastShadingCentre;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.colourStops = lastColourStops;

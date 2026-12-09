@@ -117,6 +117,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private TextureView textureView;
     private SpotOverlay overlay;
     private boolean lumaMode = false;
+    private boolean shadingMode = true;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
@@ -235,6 +236,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         mono = prefs.getBoolean("mono", false);
         histogram = prefs.getBoolean("histogram", false);
         lumaMode = prefs.getBoolean("lumaMode2", false);
+        shadingMode = prefs.getBoolean("shadingMode", true);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
         compLocked = prefs.getBoolean("compLocked", false);
@@ -296,6 +298,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("mono", mono)
                 .putBoolean("histogram", histogram)
                 .putBoolean("lumaMode2", lumaMode)
+                .putBoolean("shadingMode", shadingMode)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
                 .putBoolean("compLocked", compLocked)
@@ -886,6 +889,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (engine != null) {
             engine.setReference(reference);
             engine.setLuminanceMode(lumaMode);
+            engine.setShadingMode(shadingMode);
             double[][] lin = loadLinearity(key);
             engine.setLinearity(lin == null ? null : lin[0], lin == null ? null : lin[1]);
         }
@@ -1707,6 +1711,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 save();
                 if (engine != null) engine.setLuminanceMode(on);
             }));
+            meter.addView(switchRow("暗角校正（实验）", shadingMode, on -> {
+                shadingMode = on;
+                save();
+                if (engine != null) engine.setShadingMode(on);
+            }));
             meter.addView(divider());
             meter.addView(valueRow("手机镜头", "镜头 " + lens, "切换", v -> {
                 switchCamera();
@@ -1747,7 +1756,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (r != null) {
             sb.append(String.format(Locale.US, "\n手机曝光 %s · ISO %d", ExposureMath.formatDuration(r.phoneSeconds), r.phoneIso));
             sb.append(String.format(Locale.US, "\n信号 %.4f / 基准 %.4f", r.signal, r.reference));
-            if ("RAW".equals(engineLabel)) sb.append(r.shadingCorrected ? " · 暗角已校正" : " · 无暗角数据");
+            if ("RAW".equals(engineLabel)) sb.append(r.shadingCorrected ? " · 暗角已校正" : " · 未做暗角校正");
+            if (!Double.isNaN(r.shadingGain)) {
+                sb.append(String.format(Locale.US, "\n测光区暗角增益 %.3f（%+.2f 档）", r.shadingGain,
+                        ExposureMath.log2(r.shadingGain)));
+            }
             if (r.gainRaised) sb.append("\n已提高手机 ISO（高 ISO 增益未经验证）");
             if (!Double.isNaN(r.redGreen)) {
                 sb.append(String.format(Locale.US, "\n光色 R/G %.2f B/G %.2f · 亮度修正 %+.2f 档 · %s%s", r.redGreen,
