@@ -960,6 +960,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     @Override
     public void onReading(MeterEngine.Reading reading) {
         lastReading = reading;
+        if (measurePending && reading.stable && !reading.saturated) measure();
         boolean first = Double.isNaN(scaleEv) && reading.stable;
         if ((live || first) && !Double.isNaN(reading.ev100)) {
             scaleEv = reading.ev100 + fineSixths / 6.0;
@@ -1169,12 +1170,23 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return lastReading.ev100 + fineSixths / 6.0;
     }
 
+    /** Set when Measure is pressed while the reading is still settling; the next stable reading is taken. */
+    private boolean measurePending;
+
     private void measure() {
         double ev = liveEv();
+        if (lastReading != null && (!lastReading.stable || lastReading.saturated)) {
+            measurePending = true;
+            measureTitle.setText("…");
+            return;
+        }
         if (Double.isNaN(ev)) {
             Toast.makeText(this, "还没有读数", Toast.LENGTH_SHORT).show();
             return;
         }
+        measurePending = false;
+        measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+        refreshLockIcon();
         scaleEv = ev;
         measuredReading = lastReading;
         syncEvWheel();
