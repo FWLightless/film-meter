@@ -165,6 +165,49 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         buildUi();
         applyZoomAndRegions();
         refreshAll();
+        if (!prefs.getBoolean("pinAsked", false)) {
+            prefs.edit().putBoolean("pinAsked", true).apply();
+            pinToHome(false);
+        }
+    }
+
+    /**
+     * Asks the launcher to put an icon for the app on the home screen. Some launchers (ColorOS among them) do not
+     * place apps installed outside their store, and offer no way to add them from search.
+     */
+    private void pinToHome(boolean userAsked) {
+        android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+        if (sm == null || !sm.isRequestPinShortcutSupported()) {
+            if (userAsked) Toast.makeText(this, "这个桌面不支持添加图标", Toast.LENGTH_LONG).show();
+            return;
+        }
+        android.content.Intent launch = new android.content.Intent(this, MainActivity.class)
+                .setAction(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+        android.content.pm.ShortcutInfo info = new android.content.pm.ShortcutInfo.Builder(this, "meter")
+                .setShortLabel("胶片测光")
+                .setIcon(android.graphics.drawable.Icon.createWithAdaptiveBitmap(launcherBitmap()))
+                .setIntent(launch)
+                .build();
+        boolean ok = sm.requestPinShortcut(info, null);
+        if (userAsked) {
+            Toast.makeText(this, ok ? "已请求添加；如没有弹窗，请在系统设置里允许本应用“创建桌面快捷方式”"
+                    : "桌面拒绝了请求，请在系统设置里允许本应用“创建桌面快捷方式”", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** The launcher icon drawn as an adaptive bitmap (108dp canvas, art in the middle 72dp). */
+    private android.graphics.Bitmap launcherBitmap() {
+        int size = dp(108);
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        c.drawColor(Color.rgb(32, 32, 34));
+        android.graphics.drawable.Drawable fg = getDrawable(getResources().getIdentifier("ic_launcher_foreground", "mipmap", getPackageName()));
+        if (fg != null) {
+            fg.setBounds(0, 0, size, size);
+            fg.draw(c);
+        }
+        return b;
     }
 
     // =========================================================================================================
@@ -441,7 +484,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout measureTexts = new LinearLayout(this);
         measureTexts.setOrientation(LinearLayout.VERTICAL);
         measureTexts.setGravity(Gravity.CENTER);
-        measureTitle = text("测光", T_TITLE, INK);
+        measureTitle = text("Measure", T_TITLE, INK);
         measureTitle.setGravity(Gravity.CENTER);
         measureStatus = text("", T_SMALL, MUTED_INK);
         measureStatus.setGravity(Gravity.CENTER);
@@ -731,8 +774,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER);
-        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(16), dp(16)));
-        TextView t = text(s, T_SMALL + 1, MUTED);
+        if (lock != null) box.addView(lock, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        TextView t = text(s, 10, MUTED);
         t.setSingleLine(true);
         box.addView(t);
         if (l != null) box.setOnClickListener(l);
@@ -1068,7 +1111,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void refreshLockIcon() {
         lockIcon.setIcon(live ? IconView.LOCK_OPEN : IconView.LOCK_CLOSED);
-        measureTitle.setText(live ? "实时" : "测光");
+        measureTitle.setText(live ? "Live" : "Measure");
     }
 
     private void refreshAll() {
@@ -1593,6 +1636,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 rebuild[0].run();
             }));
             body.addView(meter, cardParams());
+
+            LinearLayout home = card("桌面");
+            home.addView(valueRow("桌面图标", "放一个图标到桌面", "添加", v -> pinToHome(true)));
+            body.addView(home, cardParams());
 
             LinearLayout diag = card("诊断");
             TextView dt = text(diagnostics(), 12, MUTED);

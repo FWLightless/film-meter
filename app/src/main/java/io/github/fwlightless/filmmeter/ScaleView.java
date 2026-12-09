@@ -21,7 +21,7 @@ final class ScaleView extends View {
     private static final int DARK = Color.rgb(32, 32, 34);
     private static final int INK = Color.rgb(24, 24, 24);
     private static final int DOT = Color.rgb(222, 196, 170);
-    private static final float SPLIT = 0.46f;
+    private static final float SPLIT = 0.54f;
 
     private final float density;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -115,8 +115,9 @@ final class ScaleView extends View {
         return ExposureMath.log2(n * n);
     }
 
+    /** Blank space above the first and below the last aperture row, as on Lightme. */
     private float pad() {
-        return 22 * density;
+        return Math.max(40 * density, getHeight() * 0.07f);
     }
 
     private float yOfStop(double stop) {
@@ -196,14 +197,19 @@ final class ScaleView extends View {
             String s = ExposureMath.formatDuration(c.seconds).replace(" ", "") + (c.corrected ? "*" : "")
                     + (c.unsupported ? "!" : "");
             float y = yOfStop(ExposureMath.log2(n * n));
-            float bw = Math.max(boxText.measureText(s) + 12 * density, 40 * density);
+            float room = (mirrored ? w - seam : seam) - 2 * r - gap - 4 * density;
+            float bw = Math.min(room, Math.max(boxText.measureText(s) + 12 * density, 40 * density));
             float bh = 22 * density;
+            float textSize = boxText.getTextSize();
+            float fit = (bw - 8 * density) / Math.max(1, boxText.measureText(s));
+            if (fit < 1) boxText.setTextSize(textSize * fit);
             float cx = mirrored ? seam + 2 * r + gap + bw / 2 : seam - 2 * r - gap - bw / 2;
             RectF rect = new RectF(cx - bw / 2, y - bh / 2, cx + bw / 2, y + bh / 2);
             fill.setColor(LIGHT);
             canvas.drawRoundRect(rect, 7 * density, 7 * density, fill);
             canvas.drawRoundRect(rect, 7 * density, 7 * density, box);
             canvas.drawText(s, cx, y + boxText.getTextSize() * 0.36f, boxText);
+            boxText.setTextSize(textSize);
         }
     }
 
