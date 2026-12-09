@@ -1335,11 +1335,16 @@ final class MeterEngine {
         }
         double signal = (stat.mean - black) / scale * zoneGain(shading, stat.area, 0, 0, 1, 1);
         boolean highlightClipped = false;
+        double zoneMax = Double.NaN;
         if (stat.zoneMeans != null && !calibrating) {
             double[] zones = new double[stat.zoneMeans.length];
             for (int i = 0; i < zones.length; i++) {
                 zones[i] = (stat.zoneMeans[i] - black) / scale * zoneGain(shading, stat.area,
                         i % stat.zoneCols, i / stat.zoneCols, stat.zoneCols, stat.zoneRows);
+            }
+            if (meteringMode == METER_AVERAGE || meteringMode == METER_CENTER || meteringMode == METER_MATRIX) {
+                zoneMax = 0;
+                for (double z : zones) if (!Double.isNaN(z)) zoneMax = Math.max(zoneMax, z);
             }
             double m = Double.NaN;
             switch (meteringMode) {
@@ -1420,7 +1425,14 @@ final class MeterEngine {
         boolean trusted = s >= ref / 16 && s <= 0.8;
         boolean belowRange = atMax && s < ref / 16;
 
-        steer(ExposureMath.clamp(h * ref / s, minH, maxH));
+        double desired = h * ref / s;
+        if (zoneMax > 0) {
+            // Whole-frame patterns: keep the brightest zone well below clipping (up to three stops of signal
+            // given up for it). A clipped window reads darker than it is, the reading then shifts, the exposure
+            // follows, and the preview pumped between bright and dark.
+            desired = Math.max(Math.min(desired, h * 0.5 / zoneMax), desired / 8);
+        }
+        steer(ExposureMath.clamp(desired, minH, maxH));
 
         if (trusted || belowRange) {
             if (Double.isNaN(ema) || Math.abs(ev - ema) > 0.7) {
