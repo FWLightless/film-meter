@@ -113,6 +113,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private SpotOverlay overlay;
     private boolean lumaMode = false;
     private boolean shadingMode = true;
+    private boolean zoneDiag;
     private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
     private int highlightPlace = 1;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
@@ -234,6 +235,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         histogram = prefs.getBoolean("histogram", false);
         lumaMode = prefs.getBoolean("lumaMode2", false);
         shadingMode = prefs.getBoolean("shadingMode", true);
+        zoneDiag = prefs.getBoolean("zoneDiag", false);
         highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
@@ -297,6 +299,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("histogram", histogram)
                 .putBoolean("lumaMode2", lumaMode)
                 .putBoolean("shadingMode", shadingMode)
+                .putBoolean("zoneDiag", zoneDiag)
                 .putInt("highlightPlace", highlightPlace)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
@@ -889,6 +892,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             engine.setReference(reference);
             engine.setLuminanceMode(lumaMode);
             engine.setShadingMode(shadingMode);
+            engine.setZoneDiagnostics(zoneDiag);
             engine.setHighlightPlacement(HIGHLIGHT_PLACES[highlightPlace]);
             applyColourCalibration();
             double[][] lin = loadLinearity(key);
@@ -955,6 +959,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     @Override
     public void onReading(MeterEngine.Reading reading) {
         lastReading = reading;
+        if (zoneDiag) {
+            double[] z = reading.zoneEv;
+            if (z != null) {
+                double[] shown = new double[z.length];
+                for (int i = 0; i < z.length; i++) shown[i] = z[i] + fineSixths / 6.0;
+                overlay.setZoneEv(shown);
+            } else if (!reading.saturated) {
+                overlay.setZoneEv(null);
+            }
+        }
         if (measurePending && reading.stable && !reading.saturated) measure();
         boolean first = Double.isNaN(scaleEv) && reading.stable;
         double next = reading.ev100 + fineSixths / 6.0;
@@ -1743,6 +1757,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 shadingMode = on;
                 save();
                 if (engine != null) engine.setShadingMode(on);
+            }));
+            meter.addView(switchRow("显示分区读数（诊断）", zoneDiag, on -> {
+                zoneDiag = on;
+                save();
+                if (engine != null) engine.setZoneDiagnostics(on);
+                if (!on) overlay.setZoneEv(null);
             }));
             meter.addView(divider());
             meter.addView(valueRow("手机镜头", "镜头 " + lens, "切换", v -> {

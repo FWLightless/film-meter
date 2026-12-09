@@ -37,6 +37,9 @@ final class SpotOverlay extends View {
     private int[] pointColors = new int[0];
     private float pointRadius = 0.05f;
     private Listener listener;
+    private double[] zoneEv;
+    private final Paint zoneText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint zoneShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     SpotOverlay(Context context) {
         super(context);
@@ -63,6 +66,36 @@ final class SpotOverlay extends View {
         labelShadow.setStyle(Paint.Style.STROKE);
         labelShadow.setStrokeWidth(4 * density);
         labelShadow.setColor(Color.argb(180, 0, 0, 0));
+        zoneText.setTextSize(11 * density);
+        zoneText.setColor(Color.WHITE);
+        zoneText.setTextAlign(Paint.Align.CENTER);
+        zoneShadow.set(zoneText);
+        zoneShadow.setStyle(Paint.Style.STROKE);
+        zoneShadow.setStrokeWidth(3 * density);
+        zoneShadow.setColor(Color.argb(200, 0, 0, 0));
+    }
+
+    /** Diagnostics: EV100 of each cell of a 5x5 grid over the frame (row-major), or null to hide. */
+    void setZoneEv(double[] evs) {
+        zoneEv = evs;
+        invalidate();
+    }
+
+    private void drawZoneEv(Canvas canvas, RectF f) {
+        double[] evs = zoneEv;
+        if (evs == null || evs.length != 25) return;
+        for (int i = 1; i < 5; i++) {
+            canvas.drawLine(f.left + f.width() * i / 5, f.top, f.left + f.width() * i / 5, f.bottom, thin);
+            canvas.drawLine(f.left, f.top + f.height() * i / 5, f.right, f.top + f.height() * i / 5, thin);
+        }
+        for (int i = 0; i < 25; i++) {
+            if (Double.isNaN(evs[i])) continue;
+            float x = f.left + f.width() * ((i % 5) + 0.5f) / 5;
+            float y = f.top + f.height() * ((i / 5) + 0.5f) / 5 + zoneText.getTextSize() / 3;
+            String t = String.format(java.util.Locale.US, "%.1f", evs[i]);
+            canvas.drawText(t, x, y, zoneShadow);
+            canvas.drawText(t, x, y, zoneText);
+        }
     }
 
     void setListener(Listener l) {
@@ -130,6 +163,11 @@ final class SpotOverlay extends View {
                 canvas.drawText(text, tx, ty, labelShadow);
                 canvas.drawText(text, tx, ty, label);
             }
+            return;
+        }
+        if (zoneEv != null && (mode == MeterEngine.METER_MATRIX || mode == MeterEngine.METER_AVERAGE
+                || mode == MeterEngine.METER_CENTER)) {
+            drawZoneEv(canvas, f);
             return;
         }
         if (mode == MeterEngine.METER_MATRIX) {

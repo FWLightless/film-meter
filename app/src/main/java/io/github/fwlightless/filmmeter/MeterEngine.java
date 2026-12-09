@@ -105,6 +105,11 @@ final class MeterEngine {
     static final class Reading {
         /** Scene EV100 with the current reference (fine offset not applied). NaN when unknown. */
         double ev100 = Double.NaN;
+        /**
+         * Diagnostics: EV100 of each cell of a 5x5 grid over the film frame, row-major in display orientation
+         * (fine offset not applied). Null unless switched on.
+         */
+        double[] zoneEv;
         boolean stable;
         boolean saturated;
         boolean belowRange;
@@ -253,6 +258,13 @@ final class MeterEngine {
     void setColourCalibration(double rg1, double rg2, double stops) {
         colourCal = Double.isNaN(rg1) || Double.isNaN(rg2) || Double.isNaN(stops) || Math.abs(Math.log(rg2 / rg1)) < 0.05
                 ? null : new double[]{rg1, rg2, stops};
+    }
+
+    private volatile boolean zoneDiagnostics;
+
+    /** Whether readings carry the EV100 of each cell of a 5x5 grid over the frame (see Reading.zoneEv). */
+    void setZoneDiagnostics(boolean on) {
+        zoneDiagnostics = on;
     }
 
     private volatile double highlightPlacement = ExposureMath.HIGHLIGHT_PLACEMENT_STOPS;
@@ -1421,6 +1433,7 @@ final class MeterEngine {
             if (meteringMode == METER_AVERAGE || meteringMode == METER_CENTER || meteringMode == METER_MATRIX) {
                 zoneMax = 0;
                 for (double z : zones) if (!Double.isNaN(z)) zoneMax = Math.max(zoneMax, z);
+                if (zoneDiagnostics) diagZones = displayGrid(zones, stat);
             }
             double m = Double.NaN;
             switch (meteringMode) {
@@ -1478,6 +1491,14 @@ final class MeterEngine {
         }
 
         Reading reading = new Reading();
+        if (diagZones != null && reference > 0) {
+            reading.zoneEv = new double[diagZones.length];
+            for (int i = 0; i < diagZones.length; i++) {
+                reading.zoneEv[i] = diagZones[i] > 0 ? ExposureMath.sceneEv100(aperture, meta.seconds, effectiveIso,
+                        diagZones[i], reference) : Double.NaN;
+            }
+        }
+        diagZones = null;
         reading.signal = signal;
         reading.reference = ref;
         reading.phoneSeconds = meta.reportedSeconds;
@@ -1661,6 +1682,30 @@ final class MeterEngine {
         reading.stable = pointEmaCount >= 4 && trusted;
         reading.belowRange = h >= maxH * 0.9 && sMax < ref / 16;
         publish(reading, false);
+    }
+
+    private double[] diagZones;
+
+    /** Mean signal of the fine zones falling in each cell of a 5x5 grid over the frame, in display orientation. */
+    private double[] displayGrid(double[] zones, FrameStat stat) {
+        RectF fr = frameRegion;
+        double[] sum = new double[25];
+        int[] count = new int[25];
+        for (int i = 0; i < zones.length; i++) {
+            if (Double.isNaN(zones[i])) continue;
+            int c = i % stat.zoneCols;
+            int r = i / stat.zoneCols;
+            float sx = (float) (stat.area[0] + (c + 0.5) / stat.zoneCols * (stat.area[2] - stat.area[0]));
+            float sy = (float) (stat.area[1] + (r + 0.5) / stat.zoneRows * (stat.area[3] - stat.area[1]));
+            float[] d = displayPointOfSensor(sx, sy);
+            int dc = (int) Math.floor((d[0] - fr.left) / Math.max(1e-6f, fr.width()) * 5);
+            int dr = (int) Math.floor((d[1] - fr.top) / Math.max(1e-6f, fr.height()) * 5);
+            if (dc < 0 || dc > 4 || dr < 0 || dr > 4) continue;
+            sum[dr * 5 + dc] += zones[i];
+            count[dr * 5 + dc]++;
+        }
+        for (int i = 0; i < 25; i++) sum[i] = count[i] > 0 ? sum[i] / count[i] : Double.NaN;
+        return sum;
     }
 
     /** A normalized sensor position in normalized display coordinates. */
