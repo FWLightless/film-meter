@@ -169,6 +169,23 @@ public class ExposureMathTest {
     }
 
     @Test
+    public void matrixHasNoJumpsAsAZoneBrightens() {
+        // One zone brightening steadily (a lamp coming into a zone as the phone moves) must move the reading
+        // smoothly: no step of more than a few hundredths of a stop between neighbouring brightnesses.
+        double[] z = new double[25];
+        for (int i = 0; i < 25; i++) z[i] = 0.1 * Math.pow(2, (i % 5 - 2) * 0.5);
+        double last = Double.NaN;
+        for (double stops = 0; stops <= 7; stops += 0.05) {
+            z[12] = 0.1 * Math.pow(2, stops);
+            z[13] = 0.1 * Math.pow(2, stops * 0.8);
+            z[14] = 0.1 * Math.pow(2, stops * 0.6);
+            double ev = ExposureMath.log2(ExposureMath.matrixSignal(z));
+            if (!Double.isNaN(last)) assertTrue("step at " + stops + ": " + (ev - last), Math.abs(ev - last) < 0.04);
+            last = ev;
+        }
+    }
+
+    @Test
     public void matrixTrimsTwoEachSide() {
         double[] z = new double[25];
         for (int i = 0; i < 25; i++) z[i] = 0.1 + i * 0.001; // no outliers

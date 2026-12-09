@@ -159,9 +159,12 @@ final class MeterEngine {
         double[] zoneMeans;
         int zoneCols = 1;
         int zoneRows = 1;
-        /** Histogram of raw sample values for highlight priority; bins span 0..histogramMax. */
+        /** Highlight priority: histogram of vignetting-corrected sample values; bins span 0..histogramMax. */
         long[] histogram;
         double histogramMax;
+        /** The same samples uncorrected, to tell whether the brightest ones really clip on the sensor. */
+        long[] rawHistogram;
+        double rawHistogramMax;
         /** Multi-spot: raw mean and clipped fraction of each point. */
         double[] pointMeans;
         double[] pointSaturated;
@@ -195,6 +198,8 @@ final class MeterEngine {
     private volatile boolean mono;
     private volatile boolean histogramEnabled;
     private volatile int[] latestHistogram;
+    /** Most recent lens shading map, for the histograms (which are built before the frame's metadata arrives). */
+    private volatile LensShadingMap latestShading;
     /** Signal of the metered value at the current phone exposure: the histogram's zero. */
     private volatile double histogramRef = Double.NaN;
     private volatile double reference = Double.NaN;
@@ -847,6 +852,7 @@ final class MeterEngine {
             meta.aeState = result.get(CaptureResult.CONTROL_AE_STATE);
             if (MODE_RAW.equals(mode)) {
                 meta.shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
+                if (meta.shading != null) latestShading = meta.shading;
             }
             if (MODE_RAW.equals(mode)) {
                 float[] black = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
@@ -961,6 +967,7 @@ final class MeterEngine {
         double black = raw ? greenBlack(staticBlack) : 0;
         double scale = raw ? Math.max(1, staticWhite - black) : 255.0;
         int[][] offsets = raw ? greenOffsets() : new int[][]{{0, 0}};
+        double[] gains = raw ? shadingGrid(rect, w, h) : null;
         double area = (double) rect.width() * rect.height();
         int step = (int) Math.max(2, Math.round(Math.sqrt(area / 12000.0)));
         if (raw) step += step & 1;
@@ -970,7 +977,7 @@ final class MeterEngine {
                 int index = (y + o[1]) * rowStride + (x + o[0]) * pixelStride;
                 if (index < 0 || index + 1 >= limit) continue;
                 int v = raw ? buf.getShort(index) & 0xFFFF : buf.get(index) & 0xFF;
-                double sig = (v - black) / scale;
+                double sig = (v - black) / scale * (gains != null ? gains[gridCell(rect, x, y)] : 1.0);
                 double stops = sig > 0 ? ExposureMath.log2(sig / ref) : HISTOGRAM_MIN;
                 int bin = (int) Math.floor((stops - HISTOGRAM_MIN) / HISTOGRAM_STEP);
                 bins[Math.max(0, Math.min(HISTOGRAM_BINS - 1, bin))]++;
@@ -1040,6 +1047,30 @@ final class MeterEngine {
     // ---------------------------------------------------------------------------------------------------------
     // Measurement
 
+    private static final int GAIN_COLS = 16;
+    private static final int GAIN_ROWS = 12;
+
+    /** Vignetting gains on a GAIN_COLS x GAIN_ROWS grid over [rect], or null when not correcting. */
+    private double[] shadingGrid(Rect rect, int width, int height) {
+        LensShadingMap map = MODE_RAW.equals(mode) && shadingMode ? latestShading : null;
+        if (map == null || rect.width() <= 0 || rect.height() <= 0) return null;
+        double[] g = new double[GAIN_COLS * GAIN_ROWS];
+        for (int r = 0; r < GAIN_ROWS; r++) {
+            for (int c = 0; c < GAIN_COLS; c++) {
+                double x = (rect.left + (c + 0.5) / GAIN_COLS * rect.width()) / width;
+                double y = (rect.top + (r + 0.5) / GAIN_ROWS * rect.height()) / height;
+                g[r * GAIN_COLS + c] = greenShadingGain(map, x, y);
+            }
+        }
+        return g;
+    }
+
+    private static int gridCell(Rect rect, int x, int y) {
+        int c = Math.min(GAIN_COLS - 1, Math.max(0, (x - rect.left) * GAIN_COLS / Math.max(1, rect.width())));
+        int r = Math.min(GAIN_ROWS - 1, Math.max(0, (y - rect.top) * GAIN_ROWS / Math.max(1, rect.height())));
+        return r * GAIN_COLS + c;
+    }
+
     /** Mean green photosite value inside [rect], and the fraction of samples near the white level. */
     private FrameStat rawStat(Image image, Rect rect, int cols, int rows, boolean histogram) {
         Image.Plane plane = image.getPlanes()[0];
@@ -1049,7 +1080,14 @@ final class MeterEngine {
         int[][] offsets = greenOffsets();
         int step = samplingStep(rect, 2);
         double saturation = staticWhite * 0.97;
+        // Highlight priority reads the brightest 1% of the frame, which is often near an edge: correct those
+        // samples for vignetting like the zones are, or a bright edge reads darker than it is.
+        double[] gains = histogram ? shadingGrid(rect, image.getWidth(), image.getHeight()) : null;
+        double maxGain = 1;
+        if (gains != null) for (double g : gains) maxGain = Math.max(maxGain, g);
+        double hBlack = greenBlack(staticBlack);
         ZoneGrid grid = new ZoneGrid(rect, cols, rows, staticWhite, histogram);
+        if (histogram) grid.setHistogramMax(staticWhite * maxGain);
         int saturated = 0;
         int limit = buf.limit();
         int[][] rb = redBlueOffsets();
@@ -1058,11 +1096,12 @@ final class MeterEngine {
         for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
             for (int x = rect.left & ~1; x < rect.right - 1; x += step) {
                 int zone = grid.zoneOf(x, y);
+                double gain = gains != null ? gains[gridCell(rect, x, y)] : 1.0;
                 for (int[] o : offsets) {
                     int index = (y + o[1]) * rowStride + (x + o[0]) * pixelStride;
                     if (index < 0 || index + 1 >= limit) continue;
                     int v = buf.getShort(index) & 0xFFFF;
-                    grid.add(zone, v);
+                    grid.add(zone, v, hBlack + (v - hBlack) * gain);
                     sumG += v;
                     nG++;
                     if (v >= saturation) saturated++;
@@ -1098,7 +1137,9 @@ final class MeterEngine {
         final long[] sums;
         final int[] counts;
         final long[] histogram;
-        final double histogramMax;
+        double histogramMax;
+        final long[] rawHistogram;
+        final double rawHistogramMax;
 
         ZoneGrid(Rect rect, int cols, int rows, double maxValue, boolean withHistogram) {
             this.rect = rect;
@@ -1107,7 +1148,13 @@ final class MeterEngine {
             sums = new long[cols * rows];
             counts = new int[cols * rows];
             histogramMax = maxValue + 1;
+            rawHistogramMax = maxValue + 1;
             histogram = withHistogram ? new long[1024] : null;
+            rawHistogram = withHistogram ? new long[1024] : null;
+        }
+
+        void setHistogramMax(double maxValue) {
+            histogramMax = maxValue + 1;
         }
 
         int zoneOf(int x, int y) {
@@ -1118,11 +1165,18 @@ final class MeterEngine {
         }
 
         void add(int zone, int v) {
+            add(zone, v, v);
+        }
+
+        /** Adds sample [v] to its zone; [corrected] (v with vignetting taken out) goes to the histogram. */
+        void add(int zone, int v, double corrected) {
             sums[zone] += v;
             counts[zone]++;
             if (histogram != null) {
-                int bin = (int) (v * histogram.length / histogramMax);
+                int bin = (int) (corrected * histogram.length / histogramMax);
                 histogram[Math.max(0, Math.min(histogram.length - 1, bin))]++;
+                int rawBin = (int) (v * rawHistogram.length / rawHistogramMax);
+                rawHistogram[Math.max(0, Math.min(rawHistogram.length - 1, rawBin))]++;
             }
         }
 
@@ -1146,6 +1200,8 @@ final class MeterEngine {
                 stat.zoneRows = rows;
                 stat.histogram = histogram;
                 stat.histogramMax = histogramMax;
+                stat.rawHistogram = rawHistogram;
+                stat.rawHistogramMax = rawHistogramMax;
             }
             return stat;
         }
@@ -1319,11 +1375,13 @@ final class MeterEngine {
         joinedFrames++;
         double black;
         double scale;
+        double sensorScale; // white minus black: the sensor's range, before any colour factor
         double effectiveIso;
         if (MODE_RAW.equals(mode)) {
             black = !Double.isNaN(meta.black) ? meta.black : greenBlack(staticBlack);
             double white = !Double.isNaN(meta.white) ? meta.white : staticWhite;
             scale = Math.max(1.0, white - black);
+            sensorScale = scale;
             effectiveIso = meta.iso; // RAW is captured before any post-RAW boost
             double k = colourFactor(stat, meta.blackCells != null ? meta.blackCells : staticBlack);
             if (k > 0) {
@@ -1336,7 +1394,9 @@ final class MeterEngine {
         } else {
             black = 0;
             scale = 255.0;
+            sensorScale = scale;
             effectiveIso = meta.iso * meta.boost / 100.0;
+            lastColourStops = 0;
         }
         LensShadingMap shading = MODE_RAW.equals(mode) && shadingMode ? meta.shading : null;
         lastShadingCentre = MODE_RAW.equals(mode) && meta.shading != null
@@ -1376,11 +1436,16 @@ final class MeterEngine {
                     break;
                 case METER_HIGHLIGHT:
                     if (stat.histogram != null) {
-                        double p95 = (ExposureMath.percentile(stat.histogram, HIGHLIGHT_PERCENTILE, stat.histogramMax) - black)
-                                / scale;
-                        highlightClipped = p95 > 0.9;
+                        double top = (ExposureMath.percentile(stat.histogram, HIGHLIGHT_PERCENTILE, stat.histogramMax)
+                                - black) / scale;
+                        // Clipping is judged on the sensor values, before the vignetting gain.
+                        long[] rawHist = stat.rawHistogram != null ? stat.rawHistogram : stat.histogram;
+                        double rawMax = stat.rawHistogram != null ? stat.rawHistogramMax : stat.histogramMax;
+                        double rawTop = (ExposureMath.percentile(rawHist, HIGHLIGHT_PERCENTILE, rawMax) - black)
+                                / sensorScale;
+                        highlightClipped = rawTop > 0.9;
                         // The highlight should land HIGHLIGHT_PLACEMENT_STOPS above mid-grey.
-                        m = p95 / Math.pow(2, highlightPlacement);
+                        m = top / Math.pow(2, highlightPlacement);
                     }
                     break;
                 default:
@@ -1447,8 +1512,13 @@ final class MeterEngine {
             // given up for it). A clipped window reads darker than it is, the reading then shifts, the exposure
             // follows, and the preview pumped between bright and dark.
             desired = Math.max(Math.min(desired, h * 0.5 / zoneMax), desired / 8);
+            // The reading does not depend on the phone exposure as long as nothing clips and the signal is
+            // trusted, so accept anything from 0.8 stop under to 0.3 over the target. Re-aiming on every small
+            // change (a window drifting in and out of a zone as the hand moves) made the preview flicker.
+            steer(ExposureMath.clamp(desired, minH, maxH), 0.8, 0.3);
+        } else {
+            steer(ExposureMath.clamp(desired, minH, maxH));
         }
-        steer(ExposureMath.clamp(desired, minH, maxH));
 
         if (trusted || belowRange) {
             if (Double.isNaN(ema) || Math.abs(ev - ema) > 0.7) {
@@ -1465,7 +1535,8 @@ final class MeterEngine {
         // linear), so only ask that the signal be trusted there.
         boolean nearTarget = zoneMax > 0 || Math.abs(ExposureMath.log2(s / ref)) < 1.5;
         reading.stable = emaCount >= 4 && trusted && nearTarget;
-        histogramRef = s;
+        // In green units with vignetting taken out, like the histogram's samples (the colour factor is not).
+        histogramRef = s / Math.pow(2, lastColourStops);
         publish(reading, false);
     }
 
@@ -1608,7 +1679,21 @@ final class MeterEngine {
 
     /** Moves the phone exposure towards [desiredH] when it is more than about a third of a stop away. */
     private void steer(double desiredH) {
-        if (Double.isNaN(requestedH) || Math.abs(ExposureMath.log2(desiredH / requestedH)) > 0.4) {
+        steer(desiredH, 0.4, 0.4);
+    }
+
+    /**
+     * Re-aims the phone exposure at [desiredH] only when the current request is more than [under] stops below
+     * it or [over] stops above it.
+     */
+    private void steer(double desiredH, double under, double over) {
+        if (Double.isNaN(requestedH)) {
+            requestedH = desiredH;
+            applyRequest();
+            return;
+        }
+        double off = ExposureMath.log2(requestedH / desiredH);
+        if (off < -under || off > over) {
             requestedH = desiredH;
             applyRequest();
         }

@@ -73,9 +73,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final int RED = Color.rgb(255, 90, 80);
 
     // Type scale (dp, fixed: does not grow with the system font size)
-    private static final float T_SCALE = 17;
-    private static final float T_SCALE_MINOR = 11;
-    private static final float T_BOX = 12;
     private static final float T_CHIP = 15;
     private static final float T_BODY = 14;
     private static final float T_TITLE = 20;
@@ -83,8 +80,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final float T_WHEEL = 13;
     private static final float T_LABEL = 13;
 
-    /** Share of the scale's width taken by the light shutter column. */
-    private static final float SCALE_SPLIT = 0.58f;
     private static final float SPOT_HALF_WIDTH = 0.05f;
     private static final double SLIDE_LATITUDE = 2.5;
 
@@ -962,8 +957,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         lastReading = reading;
         if (measurePending && reading.stable && !reading.saturated) measure();
         boolean first = Double.isNaN(scaleEv) && reading.stable;
-        if ((live || first) && !Double.isNaN(reading.ev100)) {
-            scaleEv = reading.ev100 + fineSixths / 6.0;
+        double next = reading.ev100 + fineSixths / 6.0;
+        // Live: ignore changes under about a sixth of a stop, so a reading sitting between two third-stop values does
+        // not make the scale flick back and forth between them.
+        boolean moved = Double.isNaN(scaleEv) || Math.abs(next - scaleEv) >= 0.15;
+        if (((live && moved) || first) && !Double.isNaN(reading.ev100)) {
+            scaleEv = next;
             measuredReading = reading;
             syncEvWheel();
         }
@@ -1249,7 +1248,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         buildScale(scaleEv);
         refreshStatus();
         refreshPointOverlay();
-        overlay.setHistogram(null);
         histView.setVisibility(histogram ? View.VISIBLE : View.INVISIBLE);
         histView.setBins(histogram && lastReading != null ? lastReading.histogram : null);
     }

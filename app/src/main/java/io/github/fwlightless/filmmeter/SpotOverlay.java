@@ -37,10 +37,6 @@ final class SpotOverlay extends View {
     private int[] pointColors = new int[0];
     private float pointRadius = 0.05f;
     private Listener listener;
-    private int[] histogram;
-    private final Paint histBg = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint histBar = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint histMark = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     SpotOverlay(Context context) {
         super(context);
@@ -67,43 +63,6 @@ final class SpotOverlay extends View {
         labelShadow.setStyle(Paint.Style.STROKE);
         labelShadow.setStrokeWidth(4 * density);
         labelShadow.setColor(Color.argb(180, 0, 0, 0));
-        histBg.setColor(Color.argb(120, 0, 0, 0));
-        histBar.setColor(Color.argb(210, 255, 255, 255));
-        histMark.setStyle(Paint.Style.STROKE);
-        histMark.setStrokeWidth(1 * density);
-        histMark.setColor(Color.rgb(222, 196, 170));
-    }
-
-    /** Luminance histogram in stops relative to mid-grey (see MeterEngine.HISTOGRAM_*), or null to hide. */
-    void setHistogram(int[] bins) {
-        histogram = bins;
-        invalidate();
-    }
-
-    private void drawHistogram(Canvas canvas, float w, float h) {
-        int[] bins = histogram;
-        if (bins == null || bins.length == 0) return;
-        float density = getResources().getDisplayMetrics().density;
-        float hw = w * 0.42f;
-        float hh = h * 0.12f;
-        float left = 10 * density;
-        float bottom = h - 10 * density;
-        RectF box = new RectF(left, bottom - hh, left + hw, bottom);
-        canvas.drawRoundRect(box, 6 * density, 6 * density, histBg);
-        int max = 1;
-        for (int b : bins) max = Math.max(max, b);
-        float bw = (hw - 8 * density) / bins.length;
-        for (int i = 0; i < bins.length; i++) {
-            float bh = (hh - 8 * density) * (float) Math.sqrt((double) bins[i] / max);
-            float x = box.left + 4 * density + i * bw;
-            canvas.drawRect(x, box.bottom - 4 * density - bh, x + bw * 0.8f, box.bottom - 4 * density, histBar);
-        }
-        // Marks at mid-grey and at the slide-film limits of +/- 2.5 stops.
-        for (double stops : new double[]{-2.5, 0, 2.5}) {
-            float x = box.left + 4 * density
-                    + (float) ((stops - MeterEngine.HISTOGRAM_MIN) / MeterEngine.HISTOGRAM_STEP) * bw;
-            canvas.drawLine(x, box.top + 3 * density, x, box.bottom - 3 * density, histMark);
-        }
     }
 
     void setListener(Listener l) {
@@ -154,7 +113,6 @@ final class SpotOverlay extends View {
             }
         }
 
-        drawHistogram(canvas, w, h);
         if (mode == MeterEngine.METER_MULTI || mode == MeterEngine.METER_AUTO_ZONE) {
             float radius = pointRadius * w;
             Paint ring = new Paint(stroke);
