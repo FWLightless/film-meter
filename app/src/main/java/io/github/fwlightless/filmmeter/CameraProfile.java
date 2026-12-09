@@ -10,16 +10,13 @@ import java.util.UUID;
 
 /** A film camera set-up: body, lens, film format and the film loaded. */
 public final class CameraProfile {
-    public static final String[] FORMATS = {"135", "半格", "645", "6×6", "6×7", "6×9", "4×5"};
-    /** Frame diagonals in millimetres, matching FORMATS. */
-    private static final double[] DIAGONALS = {43.27, 30.0, 69.7, 79.2, 89.6, 101.0, 154.0};
     public static final double FULL_FRAME_DIAGONAL = 43.27;
 
     public String id = UUID.randomUUID().toString();
     public String body = "";
     public String lens = "";
     public double focal = 50;
-    public String format = "135";
+    public String format = FilmFormat.DEFAULT_ID;
     public double maxAperture = 1.4;
     public double minAperture = 16;
     public int apertureStep = ExposureMath.STEP_THIRD;
@@ -35,17 +32,14 @@ public final class CameraProfile {
         return lens.isEmpty() ? b : b + " · " + lens;
     }
 
-    /** Film frame long and short side in millimetres, matching FORMATS. */
-    private static final double[][] SIZES = {{36, 24}, {24, 18}, {56, 41.5}, {56, 56}, {69.5, 56}, {84, 56}, {120, 96}};
-
-    public static double[] frameSize(String format) {
-        for (int i = 0; i < FORMATS.length; i++) if (FORMATS[i].equals(format)) return SIZES[i].clone();
-        return SIZES[0].clone();
+    public static double diagonal(String format) {
+        return FilmFormat.byId(format).diagonal();
     }
 
-    public static double diagonal(String format) {
-        for (int i = 0; i < FORMATS.length; i++) if (FORMATS[i].equals(format)) return DIAGONALS[i];
-        return FULL_FRAME_DIAGONAL;
+    /** Film frame long and short side in millimetres (the 35 mm frame for "no frame lines"). */
+    public static double[] frameSize(String format) {
+        FilmFormat f = FilmFormat.byId(format);
+        return f.isNone() ? new double[]{36, 24} : new double[]{f.longSide, f.shortSide};
     }
 
     /** 35 mm equivalent focal length of the lens on this format. */
@@ -78,7 +72,7 @@ public final class CameraProfile {
         p.body = o.optString("body", "");
         p.lens = o.optString("lens", "");
         p.focal = o.optDouble("focal", 50);
-        p.format = o.optString("format", "135");
+        p.format = FilmFormat.byId(o.optString("format", FilmFormat.DEFAULT_ID)).id;
         p.maxAperture = o.optDouble("maxAperture", 1.4);
         p.minAperture = o.optDouble("minAperture", 16);
         p.apertureStep = o.optInt("apertureStep", ExposureMath.STEP_THIRD);

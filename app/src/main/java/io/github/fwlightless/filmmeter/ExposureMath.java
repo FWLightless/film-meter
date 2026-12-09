@@ -152,7 +152,9 @@ public final class ExposureMath {
     public static final String[] APERTURE_NAMES = {
             "1.0", "1.1", "1.2", "1.4", "1.6", "1.8", "2", "2.2", "2.5", "2.8", "3.2", "3.5",
             "4", "4.5", "5", "5.6", "6.3", "7.1", "8", "9", "10", "11", "13", "14",
-            "16", "18", "20", "22", "25", "29", "32", "36", "40", "45", "51", "57", "64"
+            "16", "18", "20", "22", "25", "29", "32", "36", "40", "45", "51", "57", "64",
+            "72", "80", "90", "100", "115", "128", "145", "160", "180", "200", "230", "256", "290", "320", "360",
+            "410", "460", "512"
     };
 
     public static double apertureValue(int index) {
@@ -167,7 +169,7 @@ public final class ExposureMath {
         if (!(aperture > 0) || Double.isInfinite(aperture)) return "—";
         int i = nearestApertureIndex(aperture);
         if (i < 0) return "<1.0";
-        if (i >= APERTURE_NAMES.length) return ">64";
+        if (i >= APERTURE_NAMES.length) return ">512";
         return APERTURE_NAMES[i];
     }
 
@@ -351,7 +353,8 @@ public final class ExposureMath {
     };
     private static final String[] HALF_APERTURE_NAMES = {
             "1.0", "1.2", "1.4", "1.7", "2", "2.4", "2.8", "3.3", "4", "4.8", "5.6", "6.7", "8", "9.5", "11", "13",
-            "16", "19", "22", "27", "32", "38", "45", "54", "64"
+            "16", "19", "22", "27", "32", "38", "45", "54", "64", "76", "90", "108", "128", "152", "180", "215",
+            "256", "304", "360", "430", "512"
     };
 
     /** An ordered list of settings (shortest shutter or widest aperture first) with their markings. */

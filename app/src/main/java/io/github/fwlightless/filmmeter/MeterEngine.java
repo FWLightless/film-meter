@@ -63,6 +63,13 @@ final class MeterEngine {
     static final int METER_MULTI = 5;
     static final int METER_AUTO_ZONE = 6;
     static final int MAX_POINTS = 5;
+    static final int WB_AUTO = 0;
+    static final int WB_DAYLIGHT = 1;
+    static final int WB_TUNGSTEN = 2;
+    /** Luminance histogram: bins of HISTOGRAM_STEP stops from HISTOGRAM_MIN stops relative to mid-grey. */
+    static final int HISTOGRAM_BINS = 40;
+    static final double HISTOGRAM_MIN = -6;
+    static final double HISTOGRAM_STEP = 0.25;
     private static final int AUTO_GRID = 9;
     /** Fine zone grid for whole-frame patterns, along the sensor's long and short side; divisible by 5. */
     private static final int ZONES_LONG = 20;
@@ -107,6 +114,8 @@ final class MeterEngine {
         /** Auto-zone: point centres in normalized display coordinates (dark, mid, bright). */
         float[] pointX;
         float[] pointY;
+        /** Luminance histogram of the frame in stops relative to mid-grey, or null when switched off. */
+        int[] histogram;
         /** Points darker than the sensor can resolve at this exposure; their EV is only an upper bound. */
         boolean[] pointBelowRange;
     }
@@ -157,6 +166,10 @@ final class MeterEngine {
     private volatile RectF[] points = new RectF[0];
     /** The part of the frame that is shown (focal-length crop), in normalized display coordinates. */
     private volatile RectF frameRegion = new RectF(0f, 0f, 1f, 1f);
+    private volatile int whiteBalance = WB_AUTO;
+    private volatile boolean mono;
+    private volatile boolean histogramEnabled;
+    private volatile int[] latestHistogram;
     private volatile double reference = Double.NaN;
 
     // Camera state (camera thread only).
@@ -283,6 +296,19 @@ final class MeterEngine {
         frameRegion = new RectF(region);
         Handler h = handler;
         if (h != null) h.post(this::resetAverage);
+    }
+
+    /** Preview look only: RAW metering is not affected. */
+    void setPreviewLook(int wb, boolean monochrome) {
+        whiteBalance = wb;
+        mono = monochrome;
+        Handler h = handler;
+        if (h != null) h.post(this::applyRequest);
+    }
+
+    void setHistogramEnabled(boolean enabled) {
+        histogramEnabled = enabled;
+        if (!enabled) latestHistogram = null;
     }
 
     void setFlickerHalfPeriod(double seconds) {
@@ -533,6 +559,16 @@ final class MeterEngine {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             }
             if (zoomRatioSupported) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+            int awb = whiteBalance == WB_DAYLIGHT ? CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT
+                    : whiteBalance == WB_TUNGSTEN ? CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT
+                    : CameraMetadata.CONTROL_AWB_MODE_AUTO;
+            if (contains(chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES), awb)) {
+                b.set(CaptureRequest.CONTROL_AWB_MODE, awb);
+            }
+            if (mono && contains(chars.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS),
+                    CameraMetadata.CONTROL_EFFECT_MODE_MONO)) {
+                b.set(CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_MONO);
+            }
             if (boostSupported) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100);
             if (MODE_RAW.equals(mode) && shadingMapSupported) {
                 b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
@@ -606,6 +642,7 @@ final class MeterEngine {
         if (image == null) return;
         try {
             long ts = image.getTimestamp();
+            if (histogramEnabled && !calibrating) latestHistogram = histogram(image);
             FrameStat stat = measure(image);
             if (stat == null) return;
             FrameMeta meta = pendingMeta.remove(ts);
@@ -656,6 +693,42 @@ final class MeterEngine {
         if (pattern == METER_AUTO_ZONE) return stat(image, rect, AUTO_GRID, AUTO_GRID, false);
         return stat(image, rect, landscape ? ZONES_LONG : ZONES_SHORT, landscape ? ZONES_SHORT : ZONES_LONG,
                 pattern == METER_HIGHLIGHT);
+    }
+
+    /** Histogram of the frame region in stops relative to the reference (mid-grey). */
+    private int[] histogram(Image image) {
+        double ref = reference;
+        if (!(ref > 0)) return null;
+        int w = image.getWidth();
+        int h = image.getHeight();
+        Rect rect = mapRegion(frameRegion, sensorOrientation, w, h);
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer();
+        int rowStride = plane.getRowStride();
+        int pixelStride = plane.getPixelStride();
+        int limit = buf.limit();
+        int[] bins = new int[HISTOGRAM_BINS];
+        boolean raw = MODE_RAW.equals(mode);
+        if (raw) buf.order(ByteOrder.LITTLE_ENDIAN);
+        double black = raw ? greenBlack(staticBlack) : 0;
+        double scale = raw ? Math.max(1, staticWhite - black) : 255.0;
+        int[][] offsets = raw ? greenOffsets() : new int[][]{{0, 0}};
+        double area = (double) rect.width() * rect.height();
+        int step = (int) Math.max(2, Math.round(Math.sqrt(area / 12000.0)));
+        if (raw) step += step & 1;
+        for (int y = rect.top & ~1; y < rect.bottom - 1; y += step) {
+            for (int x = rect.left & ~1; x < rect.right - 1; x += step) {
+                int[] o = offsets[0];
+                int index = (y + o[1]) * rowStride + (x + o[0]) * pixelStride;
+                if (index < 0 || index + 1 >= limit) continue;
+                int v = raw ? buf.getShort(index) & 0xFFFF : buf.get(index) & 0xFF;
+                double sig = (v - black) / scale;
+                double stops = sig > 0 ? ExposureMath.log2(sig / ref) : HISTOGRAM_MIN;
+                int bin = (int) Math.floor((stops - HISTOGRAM_MIN) / HISTOGRAM_STEP);
+                bins[Math.max(0, Math.min(HISTOGRAM_BINS - 1, bin))]++;
+            }
+        }
+        return bins;
     }
 
     private FrameStat stat(Image image, Rect rect, int cols, int rows, boolean histogram) {
@@ -947,6 +1020,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
 
         if (saturated) {
@@ -1048,6 +1122,7 @@ final class MeterEngine {
         reading.phoneIso = meta.iso;
         reading.label = engineLabel();
         reading.shadingCorrected = shading != null;
+        reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
         reading.signal = sMax;
         reading.pointX = px;

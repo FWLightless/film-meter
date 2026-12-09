@@ -94,8 +94,8 @@ public class FilmAndScaleTest {
     public void equivalentFocal() {
         CameraProfile p = new CameraProfile();
         p.focal = 80;
-        p.format = "6×6";
-        assertEquals(80 * 43.27 / 79.2, p.equivalentFocal(), 1e-9);
+        p.format = "120_6x6";
+        assertEquals(80 * 43.27 / Math.hypot(56, 56), p.equivalentFocal(), 1e-9);
         assertNotNull(p.title());
     }
 
@@ -109,5 +109,9 @@ public class FilmAndScaleTest {
         double[] g = ExposureMath.frameFraction(24, 36, 50, 24);
         assertEquals(f[0] * 24 / 50, g[0], 1e-9);
         assertEquals(36, CameraProfile.frameSize("135")[0], 1e-9);
+        assertEquals("135_ff", FilmFormat.byId("135").id);
+        assertEquals(79.2, FilmFormat.byId("6×6").diagonal(), 0.05);
+        assertEquals(65, FilmFormat.byId("135_xpan").longSide, 1e-9);
+        assertTrue(FilmFormat.byId("none").isNone());
     }
 }
