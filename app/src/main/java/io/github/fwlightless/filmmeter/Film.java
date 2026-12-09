@@ -187,6 +187,8 @@ public final class Film {
     }
 
     private static final String ILFORD = "https://www.ilfordphoto.com/wp/wp-content/uploads/2024/05/Reciprocity-Failure-Compensation-v2.pdf";
+    private static final String CINESTILL_RECIP = "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films";
+    private static final String REFLX = "https://reflxlab.com/collections/135-film";
     private static final String LOMO_COLOR = "https://www.lomography.com/magazine/346332-a-guide-for-newbies-using-lomography-films-effectively-pt-ii";
     private static final String LOMO_BW = "https://www.lomography.com/magazine/357064-tipster-lomography-black-white-film-comparison-guide";
 
@@ -230,11 +232,42 @@ public final class Film {
         f.add(none("Fujifilm", "Superia Premium 400", 400, NEGATIVE, "", null));
 
         // Other colour negative
-        f.add(range("CineStill", "50D", 50, NEGATIVE, 0, 1, "1 秒以上请包围曝光测试", "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films"));
-        f.add(range("CineStill", "400D", 400, NEGATIVE, 0, 1, "1 秒以上请包围曝光测试", "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films"));
-        f.add(new Film(id("CineStill", "800T"), "CineStill", "800T", 800, CINE, Kind.POWER, 1.3, 1.0, 0,
-                Double.MAX_VALUE, null, null, "t^1.3 为估算值，请包围曝光，可能偏色",
-                "https://help.cinestillfilm.com/hc/en-us/articles/4407453578893-What-are-the-reciprocity-failure-details-for-CineStill-films", false));
+        // CineStill: no published reciprocity data; the official guideline for over 1 second is Tc = Tm^1.3.
+        String csNote = "1 秒以上按官方经验公式 Tc≈Tm^1.3，请包围曝光";
+        f.add(power("CineStill", "50D", 50, CINE, 1.3, 0, "日光型；可在 EI 12–100 拍摄；" + csNote, CINESTILL_RECIP));
+        f.add(power("CineStill", "400D", 400, NEGATIVE, 1.3, 0, "日光型；" + csNote, CINESTILL_RECIP));
+        f.add(power("CineStill", "800T", 800, CINE, 1.3, 0, "灯光型，光源周围有红色光晕；" + csNote, CINESTILL_RECIP));
+        f.add(power("CineStill", "Red Rum 200", 200, NEGATIVE, 1.3, 0, "红调实验片（120）；" + csNote, CINESTILL_RECIP));
+
+        // Reflx Lab: respooled Kodak Vision3 and other stocks. No published reciprocity data; the Vision3 ones
+        // use the same rule of thumb as CineStill's Vision3 films.
+        String rlNote = "1 秒以上参考 CineStill 同类经验公式 Tc≈Tm^1.3，请包围曝光";
+        f.add(power("Reflx Lab", "800 Tungsten", 800, CINE, 1.3, 0,
+                "Vision3 500T 去防光晕层，C-41 冲洗；灯光型，有光晕；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "400 Daylight", 400, CINE, 1.3, 0,
+                "Vision3 250D 去防光晕层，C-41 冲洗；日光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "640T AHU", 640, CINE, 1.3, 0,
+                "Vision3 500T AHU；C-41 按 640，ECN-2 按 500（DX 码为 400，请手动设置）；灯光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "320D AHU", 320, CINE, 1.3, 0,
+                "Vision3 250D AHU；C-41 按 320，ECN-2 按 250（DX 码为 400，请手动设置）；日光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "50D AHU", 50, CINE, 1.3, 0,
+                "Vision3 50D AHU；C-41 或 ECN-2 冲洗；日光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "500T", 500, CINE, 1.3, 0,
+                "Vision3 500T 原片，带防光晕层，需 ECN-2 冲洗；灯光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "250D", 250, CINE, 1.3, 0,
+                "Vision3 250D 原片，需 ECN-2 冲洗；日光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "200T", 200, CINE, 1.3, 0,
+                "Vision3 200T 原片，需 ECN-2 冲洗；灯光型；" + rlNote, REFLX));
+        f.add(power("Reflx Lab", "50D", 50, CINE, 1.3, 0,
+                "Vision3 50D 原片，需 ECN-2 冲洗；日光型；" + rlNote, REFLX));
+        f.add(none("Reflx Lab", "Pro 100", 100, NEGATIVE, "Kodak Aerocolor IV 2460，C-41 冲洗", REFLX));
+        f.add(none("Reflx Lab", "Diablo 100", 100, NEGATIVE, "红调实验片，C-41 冲洗", REFLX));
+        f.add(none("Reflx Lab", "100R", 100, SLIDE, "彩色反转片（110 画幅），E-6 冲洗", REFLX));
+        f.add(none("Reflx Lab", "Pan 400", 400, BW, "", REFLX));
+        f.add(none("Reflx Lab", "Double X 5222", 250, BW, "Eastman Double-X 5222，日光 EI 250", REFLX));
+        f.add(none("Reflx Lab", "Zarya 100", 100, BW, "", REFLX));
+        f.add(none("Reflx Lab", "Zarya 400", 400, BW, "", REFLX));
+
         f.add(none("Harman", "Phoenix 125", 125, NEGATIVE, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1973/product/2277/"));
         f.add(power("Harman", "Phoenix II 200", 200, NEGATIVE, 1.31, 1.0 / 10000, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1968/product/2208/"));
         f.add(none("Harman", "RED 125", 125, NEGATIVE, "", "https://www.harmanphoto.co.uk/amfile/file/download/file/1965/product/2170/"));
