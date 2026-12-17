@@ -122,6 +122,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean facesOn = true;
     /** Recommendation adds what the film likes and what the light colour costs it. */
     private boolean filmCompOn = true;
+    /** Light for the colour compensation: 0 measured, 1 daylight, 2 tungsten / warm lamps. */
+    private int lightSource;
     /** Shots recorded after Measure; the roll in the camera and the next frame number on it. */
     private ShotLog shotLog;
     private int rollNo = 1;
@@ -282,6 +284,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         objectsOn = prefs.getBoolean("objectsOn", true);
         facesOn = prefs.getBoolean("facesOn", true);
         filmCompOn = prefs.getBoolean("filmCompOn", true);
+        lightSource = clampInt(prefs.getInt("lightSource", 0), 0, 2);
         rollNo = Math.max(1, prefs.getInt("rollNo", 1));
         nextFrame = Math.max(1, prefs.getInt("nextFrame", 1));
         lastAperture = prefs.getFloat("lastAperture", 8f);
@@ -357,6 +360,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("objectsOn", objectsOn)
                 .putBoolean("facesOn", facesOn)
                 .putBoolean("filmCompOn", filmCompOn)
+                .putInt("lightSource", lightSource)
                 .putInt("rollNo", rollNo)
                 .putInt("nextFrame", nextFrame)
                 .putFloat("lastAperture", (float) lastAperture)
@@ -1494,7 +1498,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         Film film = currentFilm();
         final double filmOver = filmCompOn && film != null ? film.overStopsAt(currentIso()) : 0;
         final boolean tungstenFilm = film != null && film.tungsten();
-        final double kelvin = filmCompOn ? reading.kelvin : Double.NaN;
+        final double kelvin = !filmCompOn ? Double.NaN
+                : lightSource == 1 ? 5500 : lightSource == 2 ? 3200 : reading.kelvin;
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
@@ -2692,11 +2697,18 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 }));
                 scene.addView(caption("消费级负片和电影卷转 C-41 一般多给 ⅓–⅔ 档更好看（已按你设的 ISO 扣除）；"
                         + "灯光片在日光下、日光片在暖色灯光下，再多给最多 ⅔ 档。反转片不加。"));
+                scene.addView(caption("光源（手机估的色温随画面内容会差上千度，知道是什么光时直接选更准）"));
+                scene.addView(segmented(new String[]{"自动", "日光", "暖光灯"}, lightSource, i -> {
+                    lightSource = i;
+                    save();
+                    rebuild[0].run();
+                }));
                 scene.addView(divider());
                 scene.addView(caption("优先保住"));
                 scene.addView(segmented(new String[]{"自动", "高光", "暗部"}, sceneIntent, i -> {
                     sceneIntent = i;
                     save();
+                    rebuild[0].run();
                 }));
             }
             body.addView(scene, cardParams());
