@@ -29,7 +29,7 @@ public class SceneTest {
         // The matrix reads about 14.5; for negative film the field must not sink more than 2 stops.
         assertTrue("suggested " + a.ev, a.ev < a.matrixEv - 1);
         assertTrue("shadows " + a.shadowStops, a.shadowStops >= -2.05);
-        assertTrue(a.scene.contains("逆光"));
+        assertTrue(a.scene, a.scene.contains("逆光"));
     }
 
     @Test

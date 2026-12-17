@@ -54,13 +54,15 @@ final class ExposureAdvisor {
             return Math.abs(ev - matrixEv) >= 1.0 / 6;
         }
 
-        /** Two short lines for the screen: the scene and suggestion, then where the extremes land. */
+        /**
+         * Two short lines for the screen (about eleven characters each fit): the scene and suggestion, then
+         * where the brightest and darkest zones land, with "!" when they fall outside what the film holds.
+         */
         String[] summaryLines() {
             double d = matrixEv - ev; // more exposure = positive compensation
-            String first = scene + (Math.abs(d) >= 1.0 / 6 ? " · 建议 " + thirds(d) : " · 按矩阵");
-            String second = String.format(Locale.US, "高光 %+.1f · 暗部 %+.1f", highlightStops, shadowStops);
-            if (clipsHighlights) second += " · 高光过曝";
-            else if (blocksShadows) second += " · 暗部死黑";
+            String first = scene + (Math.abs(d) >= 1.0 / 6 ? " · 建议" + thirds(d) : " · 按矩阵");
+            String second = String.format(Locale.US, "高光%+.1f%s 暗部%+.1f%s", highlightStops,
+                    clipsHighlights ? "!" : "", shadowStops, blocksShadows ? "!" : "").replace('-', '−');
             return new String[]{first, second};
         }
     }
@@ -129,10 +131,10 @@ final class ExposureAdvisor {
             a.basis = "雪是白的，按中灰测会发灰";
         } else if (tags.contains("beach") && m0 >= 11.5) {
             e = m0 - 2.0 / 3;
-            a.scene = "海边 / 沙滩";
+            a.scene = "海边沙滩";
             a.basis = "亮沙和水面会让测光偏暗";
         } else if (hasSky && skyEv - landEv >= 1.5) {
-            a.scene = skyEv - landEv >= 3 ? "逆光 · 天空很亮" : "天空较亮";
+            a.scene = skyEv - landEv >= 3 ? "强逆光" : "天空较亮";
             if (kind == FilmKind.SLIDE) {
                 e = (landEv + m0) / 2;
                 a.basis = "地面和天空折中";
@@ -180,7 +182,8 @@ final class ExposureAdvisor {
         a.highlightStops = hi - e;
         a.shadowStops = lo - e;
         a.clipsHighlights = a.highlightStops > head + 0.3;
-        a.blocksShadows = a.shadowStops < -(foot + 0.3);
+        // At night the darkest zones are night sky; black is what they should be.
+        a.blocksShadows = m0 >= 5 && a.shadowStops < -(foot + 0.3);
         return a;
     }
 

@@ -471,7 +471,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         preview.addView(textureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         frozenView = new android.widget.ImageView(this);
-        frozenView.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        frozenView.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
         frozenView.setVisibility(View.GONE);
         preview.addView(frozenView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1369,6 +1369,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private void showFrozen(android.graphics.Bitmap full) {
         frozenView.removeCallbacks(unfreeze);
         frozenView.setImageBitmap(full);
+        // Show it zoomed like the live preview (the bitmap has no zoom transform).
+        float z = (float) zoom();
+        float vw = textureView.getWidth();
+        float vh = textureView.getHeight();
+        Matrix m = new Matrix();
+        m.setScale(vw / full.getWidth(), vh / full.getHeight());
+        m.postScale(z, z, vw / 2f, vh / 2f);
+        frozenView.setImageMatrix(m);
         frozenView.setColorFilter(gainFilter(previewGain));
         frozenView.setVisibility(View.VISIBLE);
     }
@@ -1391,7 +1399,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         pendingFrame = null;
         endPrecise();
         if (full == null) return false;
-        RectF fv = currentFormat().isNone() ? new RectF(0f, 0f, 1f, 1f) : frameView();
+        // getBitmap() returns the camera picture without the view's zoom transform: crop in full-frame
+        // coordinates, the same area the zone readings cover.
+        RectF fv = currentFormat().isNone() ? clampUnit(toFrame(new RectF(0f, 0f, 1f, 1f))) : frameFull();
         int x = Math.round(fv.left * full.getWidth());
         int y = Math.round(fv.top * full.getHeight());
         int cw = Math.max(1, Math.min(full.getWidth() - x, Math.round(fv.width() * full.getWidth())));
@@ -1605,8 +1615,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             String state;
             if (r.saturated) state = "画面过亮，正在调整";
             else if (r.belowRange) state = "光线低于测量下限";
-            else if (Double.isNaN(ev)) state = "实时 EV —";
-            else state = String.format(Locale.US, "实时 EV %.1f", ev);
+            else if (Double.isNaN(ev)) state = "EV —";
+            else state = String.format(Locale.US, "EV %.1f", ev);
             // Show any colour correction on the main screen, so every screenshot carries it.
             if (Math.abs(r.colourStops) >= 0.05) {
                 state += String.format(Locale.US, " · 光色修正 %+.1f", r.colourStops);
