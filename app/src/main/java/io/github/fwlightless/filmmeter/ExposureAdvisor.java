@@ -167,11 +167,11 @@ final class ExposureAdvisor {
             e = (s + landEv) / 2;
             a.scene = subject.label;
             a.basis = "偏向主体测光";
-        } else if (tags.contains("snow") && m0 >= 11.5) {
+        } else if (tags.contains("snow") && m0 >= 11.5 && brightDominated(all, hi)) {
             e = m0 - (kind == FilmKind.SLIDE ? 1.0 : 1.3);
             a.scene = "雪地";
             a.basis = "雪是白的，按中灰测会发灰";
-        } else if (tags.contains("beach") && m0 >= 11.5) {
+        } else if (tags.contains("beach") && m0 >= 11.5 && brightDominated(all, hi)) {
             e = m0 - 2.0 / 3;
             a.scene = "海边沙滩";
             a.basis = "亮沙和水面会让测光偏暗";
@@ -241,6 +241,18 @@ final class ExposureAdvisor {
         // At night the darkest zones are night sky; black is what they should be.
         a.blocksShadows = m0 >= 5 && a.shadowStops < -(foot + 0.3);
         return a;
+    }
+
+    /**
+     * Snow and beach compensation is for frames filled with bright snow, sand or water. A city with a strip of
+     * lake, or a street with some snow, is metered as usual: at least 40% of the zones must lie within a stop
+     * of the bright end.
+     */
+    static boolean brightDominated(List<Double> zones, double hi) {
+        if (zones.isEmpty() || Double.isNaN(hi)) return false;
+        int n = 0;
+        for (double z : zones) if (z >= hi - 1.0) n++;
+        return n >= 0.4 * zones.size();
     }
 
     /** The largest, most confident subject near the middle; null if none is big enough to matter. */

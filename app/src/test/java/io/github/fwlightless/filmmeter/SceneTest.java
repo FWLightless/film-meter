@@ -72,6 +72,17 @@ public class SceneTest {
     }
 
     @Test
+    public void cityWithAStripOfLakeIsNotABeach() {
+        // Toronto from above with Lake Ontario along one side, zone readings from the app (2026-12-17).
+        double[] z = {12.1, 12.3, 11.9, 13.0, 14.0, 12.0, 12.0, 12.2, 12.6, 14.0, 11.2, 11.9, 12.4, 12.7, 13.9,
+                11.6, 11.8, 12.3, 12.7, 13.9, 11.2, 12.0, 12.2, 12.7, 13.8};
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(),
+                Collections.singletonList("beach"), ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        assertFalse(a.scene, a.scene.contains("海边"));
+        assertEquals(a.matrixEv, a.ev, 1e-9);
+    }
+
+    @Test
     public void faceIsPlacedAboveMidGrey() {
         double[] z = new double[25];
         java.util.Arrays.fill(z, 12);

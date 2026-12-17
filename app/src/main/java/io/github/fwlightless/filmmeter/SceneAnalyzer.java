@@ -147,7 +147,7 @@ final class SceneAnalyzer implements AutoCloseable {
     /** ImageNet classes that change how a scene should be exposed. */
     static String sceneTag(String imagenetName) {
         String[] snow = {"alp", "ski", "snowmobile", "snowplow", "dogsled", "bobsled", "igloo"};
-        String[] beach = {"seashore", "sandbar", "lakeside", "promontory", "breakwater"};
+        String[] beach = {"seashore", "sandbar"};
         for (String s : snow) if (imagenetName.equals(s) || imagenetName.startsWith(s + ",")) return "snow";
         for (String s : beach) if (imagenetName.equals(s) || imagenetName.startsWith(s + ",")) return "beach";
         return null;
