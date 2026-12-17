@@ -1499,7 +1499,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         final double filmOver = filmCompOn && film != null ? film.overStopsAt(currentIso()) : 0;
         final boolean tungstenFilm = film != null && film.tungsten();
         final double kelvin = !filmCompOn ? Double.NaN
-                : lightSource == 1 ? 5500 : lightSource == 2 ? 3200 : reading.kelvin;
+                : lightSource == 1 ? 5500 : lightSource == 2 ? 3200
+                : ExposureAdvisor.brightnessPrior(reading.kelvin, ExposureAdvisor.matrixEv(zones, null));
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
@@ -2179,6 +2180,86 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }
     }
 
+    // ---- Light sensors: what the phone offers beyond the camera (diagnostics on the settings page)
+
+    private TextView sensorText;
+    private android.hardware.SensorEventListener sensorListener;
+    private final java.util.Map<android.hardware.Sensor, float[]> sensorValues = new java.util.LinkedHashMap<>();
+
+    /** Sensors that measure light: the ambient light sensor and any colour, spectral or flicker sensors. */
+    private List<android.hardware.Sensor> lightSensors() {
+        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        List<android.hardware.Sensor> out = new ArrayList<>();
+        if (sm == null) return out;
+        for (android.hardware.Sensor s : sm.getSensorList(android.hardware.Sensor.TYPE_ALL)) {
+            String key = (s.getName() + " " + s.getStringType() + " " + s.getVendor()).toLowerCase(Locale.US);
+            if (s.getType() == android.hardware.Sensor.TYPE_LIGHT || key.contains("light") || key.contains("color")
+                    || key.contains("colour") || key.contains("rgb") || key.contains("cct")
+                    || key.contains("spectr") || key.contains("flicker") || key.contains("als")
+                    || key.contains("lux")) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private void startSensorProbe() {
+        stopSensorProbe();
+        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        List<android.hardware.Sensor> list = lightSensors();
+        sensorValues.clear();
+        for (android.hardware.Sensor s : list) sensorValues.put(s, null);
+        if (sm == null || list.isEmpty()) {
+            if (sensorText != null) sensorText.setText("没有找到光线类传感器");
+            return;
+        }
+        sensorListener = new android.hardware.SensorEventListener() {
+            @Override
+            public void onSensorChanged(android.hardware.SensorEvent e) {
+                sensorValues.put(e.sensor, e.values.clone());
+                showSensorValues();
+            }
+
+            @Override
+            public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+            }
+        };
+        for (android.hardware.Sensor s : list) {
+            try {
+                sm.registerListener(sensorListener, s, android.hardware.SensorManager.SENSOR_DELAY_UI);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        showSensorValues();
+    }
+
+    private void stopSensorProbe() {
+        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sm != null && sensorListener != null) sm.unregisterListener(sensorListener);
+        sensorListener = null;
+    }
+
+    private void showSensorValues() {
+        if (sensorText == null) return;
+        StringBuilder b = new StringBuilder();
+        for (java.util.Map.Entry<android.hardware.Sensor, float[]> e : sensorValues.entrySet()) {
+            android.hardware.Sensor s = e.getKey();
+            if (b.length() > 0) b.append("\n\n");
+            b.append(s.getName()).append("（").append(s.getStringType()).append("，").append(s.getVendor()).append("）");
+            float[] v = e.getValue();
+            if (v == null) {
+                b.append("\n  没有数据");
+            } else {
+                b.append("\n  ");
+                for (int i = 0; i < v.length && i < 16; i++) {
+                    if (i > 0) b.append(", ");
+                    b.append(String.format(Locale.US, "%.1f", v[i]));
+                }
+            }
+        }
+        sensorText.setText(b.toString());
+    }
+
     private void showLogPage() {
         LinearLayout body = pageBody();
         Dialog d = page("测光记录", body, true);
@@ -2727,9 +2808,21 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             dt.setIncludeFontPadding(true);
             diag.addView(dt);
             body.addView(diag, cardParams());
+
+            LinearLayout sensors = card("光线传感器（实时）");
+            sensors.addView(caption("手机上能读到的光线、颜色类传感器和它们的实时数值。"
+                    + "有颜色或光谱传感器的话，可以用来判断光源。"));
+            sensorText = text("", 12, MUTED);
+            sensorText.setIncludeFontPadding(true);
+            sensors.addView(sensorText);
+            body.addView(sensors, cardParams());
+            startSensorProbe();
         };
         rebuild[0].run();
-        d.setOnDismissListener(x -> refreshAll());
+        d.setOnDismissListener(x -> {
+            stopSensorProbe();
+            refreshAll();
+        });
     }
 
     private void switchCamera() {

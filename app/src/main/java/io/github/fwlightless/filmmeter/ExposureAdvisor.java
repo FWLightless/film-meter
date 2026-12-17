@@ -128,6 +128,17 @@ final class ExposureAdvisor {
     }
 
     /**
+     * Brightness says something the colour of the frame cannot: above about EV 12 the light is the sky's, which
+     * is at least 4500 K even at sunrise, and in full sun it is 5000 K or more. Indoor light (dim) can be any
+     * colour, so dim scenes keep the estimate.
+     */
+    static double brightnessPrior(double kelvin, double ev) {
+        if (Double.isNaN(kelvin) || Double.isNaN(ev)) return kelvin;
+        double floor = ev >= 14 ? 5000 : ev >= 12 ? 4500 + (ev - 12) * 250 : 0;
+        return Math.max(kelvin, floor);
+    }
+
+    /**
      * @param filmOver     extra exposure the film likes beyond what its rating already gives, in stops
      * @param tungstenFilm the film is balanced for tungsten light
      * @param kelvin       colour temperature of the light, or NaN

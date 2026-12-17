@@ -36,6 +36,15 @@ public class FilmColourTest {
     }
 
     @Test
+    public void brightScenesAreLitByTheSky() {
+        assertEquals(5000, ExposureAdvisor.brightnessPrior(3800, 14.5), 1e-9);
+        assertEquals(4750, ExposureAdvisor.brightnessPrior(3800, 13), 1e-9);
+        assertEquals(6200, ExposureAdvisor.brightnessPrior(6200, 15), 1e-9);
+        assertEquals(3800, ExposureAdvisor.brightnessPrior(3800, 6), 1e-9);
+        assertTrue(Double.isNaN(ExposureAdvisor.brightnessPrior(Double.NaN, 15)));
+    }
+
+    @Test
     public void tungstenStocksAreRecognised() {
         assertTrue(Film.byId(id("Reflx Lab", "640T AHU"), null).tungsten());
         assertTrue(Film.byId(id("Reflx Lab", "800 Tungsten"), null).tungsten());
