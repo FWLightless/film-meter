@@ -91,6 +91,18 @@ public class SceneTest {
     }
 
     @Test
+    public void passersByAreNotTheSubject() {
+        // A pedestrian and a scooter in a street scene (2026-12-17): part of the scene, not the subject.
+        List<ExposureAdvisor.Subject> s = new ArrayList<>();
+        s.add(new ExposureAdvisor.Subject(new double[]{0.07, 0.57, 0.25, 0.83}, "行人", 0.8, false));
+        s.add(new ExposureAdvisor.Subject(new double[]{0.45, 0.58, 0.62, 0.78}, "摩托车", 0.8, false));
+        assertNull(ExposureAdvisor.pickSubject(s));
+        // A car filling the lower left of the frame is.
+        s.add(new ExposureAdvisor.Subject(new double[]{0.0, 0.55, 0.52, 1.0}, "汽车", 0.8, false));
+        assertEquals("汽车", ExposureAdvisor.pickSubject(s).label);
+    }
+
+    @Test
     public void streetFurnitureIsNeverTheSubject() {
         List<ExposureAdvisor.Subject> s = new ArrayList<>();
         s.add(new ExposureAdvisor.Subject(new double[]{0.4, 0.3, 0.6, 0.9}, "停车计费器", 0.9, false, false));

@@ -274,7 +274,9 @@ final class ExposureAdvisor {
         double bestScore = 0;
         for (Subject s : subjects) {
             if (!s.eligible) continue;
-            double minArea = s.face ? 0.004 : 0.02;
+            // Only something that fills a good part of the frame is what the picture is about: a passer-by or a
+            // parked car in a street scene is part of the scene and is metered with it.
+            double minArea = s.face ? 0.01 : 0.08;
             if (s.area() < minArea) continue;
             double cx = (s.box[0] + s.box[2]) / 2 - 0.5;
             double cy = (s.box[1] + s.box[3]) / 2 - 0.5;
