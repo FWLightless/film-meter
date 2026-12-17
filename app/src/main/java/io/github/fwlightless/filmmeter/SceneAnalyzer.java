@@ -72,11 +72,26 @@ final class SceneAnalyzer implements AutoCloseable {
                             .setMinDetectionConfidence(0.6f)
                             .build());
                 }
-                FaceDetectorResult fr = faces.detect(image);
-                for (Detection d : fr.detections()) {
-                    float score = d.categories().isEmpty() ? 0.6f : d.categories().get(0).score();
-                    r.subjects.add(new ExposureAdvisor.Subject(box(d.boundingBox(), w, h), "人脸", score, true));
+                // BlazeFace (short range) sees the picture at 128 x 128, where a face a few metres away is a
+                // handful of pixels. Look at the whole frame and then at overlapping squares of half its width,
+                // and keep the best box for each face.
+                List<ExposureAdvisor.Subject> found = new ArrayList<>();
+                addFaces(found, faces.detect(image), 0, 0, w, h);
+                int side = Math.round(Math.min(w, h) / 2);
+                int step = Math.max(1, side / 2);
+                if (side >= 64) {
+                    for (int y = 0; ; y += step) {
+                        int ty = Math.min(y, Math.round(h) - side);
+                        for (int x = 0; ; x += step) {
+                            int tx = Math.min(x, Math.round(w) - side);
+                            Bitmap tile = Bitmap.createBitmap(frame, tx, ty, side, side);
+                            addFaces(found, faces.detect(new BitmapImageBuilder(tile).build()), tx, ty, w, h);
+                            if (tx + side >= w) break;
+                        }
+                        if (ty + side >= h) break;
+                    }
                 }
+                r.subjects.addAll(found);
             } catch (Throwable e) {
                 facesFailed = true;
                 r.errors.add("人脸检测不可用");
@@ -134,6 +149,37 @@ final class SceneAnalyzer implements AutoCloseable {
         }
         r.millis = (System.nanoTime() - t0) / 1_000_000;
         return r;
+    }
+
+    /** Adds the faces of one detection pass (found in a square at [ox], [oy]), merging repeats. */
+    private static void addFaces(List<ExposureAdvisor.Subject> found, FaceDetectorResult fr, float ox, float oy,
+                                 float w, float h) {
+        for (Detection d : fr.detections()) {
+            float score = d.categories().isEmpty() ? 0.6f : d.categories().get(0).score();
+            RectF b = new RectF(d.boundingBox());
+            b.offset(ox, oy);
+            mergeFace(found, new ExposureAdvisor.Subject(box(b, w, h), "人脸", score, true));
+        }
+    }
+
+    /** Adds [face] unless an overlapping face is already there; keeps the more confident of the two. */
+    static void mergeFace(List<ExposureAdvisor.Subject> found, ExposureAdvisor.Subject face) {
+        for (int i = 0; i < found.size(); i++) {
+            ExposureAdvisor.Subject f = found.get(i);
+            if (overlap(f.box, face.box) > 0.3) {
+                if (face.score > f.score) found.set(i, face);
+                return;
+            }
+        }
+        found.add(face);
+    }
+
+    /** Intersection over the smaller box. */
+    static double overlap(double[] a, double[] b) {
+        double iw = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+        double ih = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+        double small = Math.min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]));
+        return small > 0 ? iw * ih / small : 0;
     }
 
     private static double[] box(RectF b, float w, float h) {

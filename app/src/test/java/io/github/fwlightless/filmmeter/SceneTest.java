@@ -103,6 +103,18 @@ public class SceneTest {
     }
 
     @Test
+    public void facesFoundTwiceAreKeptOnce() {
+        List<ExposureAdvisor.Subject> found = new ArrayList<>();
+        SceneAnalyzer.mergeFace(found, new ExposureAdvisor.Subject(new double[]{0.70, 0.40, 0.80, 0.47}, "人脸", 0.7, true));
+        SceneAnalyzer.mergeFace(found, new ExposureAdvisor.Subject(new double[]{0.71, 0.41, 0.80, 0.48}, "人脸", 0.9, true));
+        SceneAnalyzer.mergeFace(found, new ExposureAdvisor.Subject(new double[]{0.10, 0.40, 0.20, 0.47}, "人脸", 0.8, true));
+        assertEquals(2, found.size());
+        assertEquals(0.9, found.get(0).score, 1e-9);
+        // A face of a person sitting a few metres away at 50 mm (about 0.7% of the frame) is the subject.
+        assertEquals("人脸", ExposureAdvisor.pickSubject(found).label);
+    }
+
+    @Test
     public void streetFurnitureIsNeverTheSubject() {
         List<ExposureAdvisor.Subject> s = new ArrayList<>();
         s.add(new ExposureAdvisor.Subject(new double[]{0.4, 0.3, 0.6, 0.9}, "停车计费器", 0.9, false, false));
