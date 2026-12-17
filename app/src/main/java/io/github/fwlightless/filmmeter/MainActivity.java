@@ -2749,6 +2749,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 sb.append(String.format(Locale.US, "\n光色 R/G %.2f B/G %.2f · 亮度修正 %+.2f 档 · %s%s", r.redGreen,
                         r.blueGreen, r.colourStops, r.lumaSource, lumaMode ? "" : "（已关闭）"));
                 if (!Double.isNaN(r.kelvin)) sb.append(String.format(Locale.US, " · 色温约 %.0fK", r.kelvin));
+                if (!Double.isNaN(r.sceneKelvin)) sb.append(String.format(Locale.US, "（画面平均 %.0fK）", r.sceneKelvin));
             } else {
                 sb.append("\n光色：没有拿到红蓝通道数据");
             }

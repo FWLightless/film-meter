@@ -152,6 +152,8 @@ final class MeterEngine {
         double blueGreen = Double.NaN;
         /** Colour temperature of the light in kelvin, from the camera's colour matrices (NaN if unknown). */
         double kelvin = Double.NaN;
+        /** Colour temperature from the average colour of the measured area alone (for diagnostics). */
+        double sceneKelvin = Double.NaN;
         String lumaSource;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
@@ -165,6 +167,8 @@ final class MeterEngine {
     }
 
     private static final class FrameMeta {
+        /** Colour temperature the phone's auto white balance settled on for this frame, or NaN. */
+        double awbKelvin = Double.NaN;
         /** Exposure time corrected by the long-exposure table; what the light actually received. */
         double seconds;
         /** Exposure time as the camera reported it. */
@@ -909,6 +913,15 @@ final class MeterEngine {
             Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
             if (boost != null && boost > 0) meta.boost = boost;
             meta.aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+            // The phone's own white balance judges the light far better than the average colour of the frame
+            // (a black wall or a wooden one sways that by a thousand kelvin); read the light it corrected for.
+            ColourTemperature ct = colourTemp;
+            android.hardware.camera2.params.RggbChannelVector gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if (whiteBalance == WB_AUTO && ct != null && gains != null && gains.getRed() > 0 && gains.getBlue() > 0
+                    && gains.getGreenEven() + gains.getGreenOdd() > 0) {
+                meta.awbKelvin = ct.kelvin(1.0 / gains.getRed(), 2.0 / (gains.getGreenEven() + gains.getGreenOdd()),
+                        1.0 / gains.getBlue());
+            }
             if (MODE_RAW.equals(mode)) {
                 meta.shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
                 if (meta.shading != null) latestShading = meta.shading;
@@ -1599,7 +1612,8 @@ final class MeterEngine {
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;
-        reading.kelvin = lastKelvin;
+        reading.kelvin = Double.isNaN(meta.awbKelvin) ? lastKelvin : meta.awbKelvin;
+        reading.sceneKelvin = lastKelvin;
         reading.lumaSource = lumaSource;
 
         if (saturated) {
@@ -1727,7 +1741,8 @@ final class MeterEngine {
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;
-        reading.kelvin = lastKelvin;
+        reading.kelvin = Double.isNaN(meta.awbKelvin) ? lastKelvin : meta.awbKelvin;
+        reading.sceneKelvin = lastKelvin;
         reading.lumaSource = lumaSource;
         reading.signal = sMax;
         reading.pointX = px;
