@@ -30,6 +30,18 @@ jobs:
           curl -fsSL -o app/src/main/assets/efficientnet_lite0.tflite $base/image_classifier/efficientnet_lite0/int8/1/efficientnet_lite0.tflite
           ls -la app/src/main/assets
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Export the sky segmentation model
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet transformers onnx onnxruntime onnxscript
+          python tools/export_sky_model.py app/src/main/assets/sky_segformer_b0.onnx
+          rm -f app/src/main/assets/*.fp32.onnx
+          ls -la app/src/main/assets
+
       - name: Test and build
         run: |
           chmod +x gradlew

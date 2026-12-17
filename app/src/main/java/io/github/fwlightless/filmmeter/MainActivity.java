@@ -125,6 +125,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     /** Light for the colour compensation: 0 measured, 1 daylight, 2 tungsten / warm lamps. */
     private int lightSource;
     private LightSensors lightSensors;
+    /** Sky segmentation model, loaded on first use on the analysis thread; the colour rules if it fails. */
+    private SkySegmenter skySegmenter;
+    private boolean skyModelFailed;
     /** Shots recorded after Measure; the roll in the camera and the next frame number on it. */
     private ShotLog shotLog;
     private int rollNo = 1;
@@ -920,6 +923,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         analysisThread.execute(() -> {
             if (analyzer != null) analyzer.close();
             analyzer = null;
+            if (skySegmenter != null) skySegmenter.close();
+            skySegmenter = null;
         });
         analysisThread.shutdown();
         super.onDestroy();
@@ -1517,8 +1522,19 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
+            String skyError = null;
             try {
-                if (sky) {
+                if (sky && !skyModelFailed) {
+                    try {
+                        if (skySegmenter == null) skySegmenter = new SkySegmenter(this);
+                        skyResult = skySegmenter.detect(crop);
+                    } catch (Throwable e) {
+                        skyModelFailed = true;
+                        skyError = "天空模型不可用，改用规则判断";
+                        android.util.Log.w("Lightless", "sky model", e);
+                    }
+                }
+                if (sky && skyResult == null) {
                     int sw = 120;
                     int sh = Math.max(1, Math.round(sw * (float) crop.getHeight() / crop.getWidth()));
                     android.graphics.Bitmap small = android.graphics.Bitmap.createScaledBitmap(crop, sw, sh, true);
@@ -1535,6 +1551,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 found = new SceneAnalyzer.Result();
                 found.errors.add("识别出错");
             }
+            if (skyError != null) found.errors.add(skyError);
             ExposureAdvisor.Advice a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
                     found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin);
             final SkyDetector.Result skyFinal = skyResult;

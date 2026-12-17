@@ -55,5 +55,7 @@ android {
 dependencies {
     // On-device scene recognition (object, face and image classification models in assets/).
     implementation 'com.google.mediapipe:tasks-vision:0.10.14'
+    // Sky segmentation (SegFormer-B0 trained on ADE20K, exported to ONNX by tools/export_sky_model.py in CI).
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
     testImplementation 'junit:junit:4.13.2'
 }

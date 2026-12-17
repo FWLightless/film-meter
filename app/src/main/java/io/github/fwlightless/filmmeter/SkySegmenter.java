@@ -1,0 +1,125 @@
+package io.github.fwlightless.filmmeter;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.Collections;
+
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
+
+/**
+ * Sky segmentation with SegFormer-B0 trained on ADE20K (150 classes, one of them sky), run with ONNX Runtime.
+ * The model (exported by tools/export_sky_model.py) takes a 384 x 384 picture and returns the probability of
+ * sky for each cell of a 96 x 96 grid. Unlike the colour rules in SkyDetector it knows clouds, haze and dusk
+ * skies are sky, and that a pale wall is not.
+ */
+final class SkySegmenter implements AutoCloseable {
+    static final String MODEL = "sky_segformer_b0.onnx";
+    private static final int SIZE = 384;
+    private static final int OUT = SIZE / 4;
+    private static final float[] MEAN = {0.485f, 0.456f, 0.406f};
+    private static final float[] STD = {0.229f, 0.224f, 0.225f};
+
+    private final OrtEnvironment env;
+    private final OrtSession session;
+    private final String input;
+
+    SkySegmenter(Context context) throws Exception {
+        byte[] model;
+        try (InputStream in = context.getAssets().open(MODEL)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 23);
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            model = out.toByteArray();
+        }
+        env = OrtEnvironment.getEnvironment();
+        OrtSession.SessionOptions options = new OrtSession.SessionOptions();
+        options.setIntraOpNumThreads(4);
+        session = env.createSession(model, options);
+        input = session.getInputNames().iterator().next();
+    }
+
+    /** Sky probability of each of the 96 x 96 cells over [frame], row-major. */
+    float[] skyProbability(Bitmap frame) throws Exception {
+        Bitmap small = Bitmap.createScaledBitmap(frame, SIZE, SIZE, true);
+        int[] px = new int[SIZE * SIZE];
+        small.getPixels(px, 0, SIZE, 0, 0, SIZE, SIZE);
+        if (small != frame) small.recycle();
+        FloatBuffer data = ByteBuffer.allocateDirect(3 * SIZE * SIZE * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        int plane = SIZE * SIZE;
+        for (int i = 0; i < plane; i++) {
+            int c = px[i];
+            data.put(i, (((c >> 16) & 0xff) / 255f - MEAN[0]) / STD[0]);
+            data.put(plane + i, (((c >> 8) & 0xff) / 255f - MEAN[1]) / STD[1]);
+            data.put(2 * plane + i, ((c & 0xff) / 255f - MEAN[2]) / STD[2]);
+        }
+        try (OnnxTensor tensor = OnnxTensor.createTensor(env, data, new long[]{1, 3, SIZE, SIZE});
+             OrtSession.Result result = session.run(Collections.singletonMap(input, tensor))) {
+            FloatBuffer out = ((OnnxTensor) result.get(0)).getFloatBuffer();
+            float[] p = new float[OUT * OUT];
+            out.get(p);
+            return p;
+        }
+    }
+
+    /** The sky as SkyDetector reports it: a mask for the screen and the sky share of each metering zone. */
+    SkyDetector.Result detect(Bitmap frame) throws Exception {
+        return toResult(skyProbability(frame), OUT, OUT);
+    }
+
+    static SkyDetector.Result toResult(float[] p, int w, int h) {
+        double[] zone = new double[25];
+        int[] count = new int[25];
+        double total = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                boolean sky = p[y * w + x] > 0.5f;
+                int z = Math.min(4, y * 5 / h) * 5 + Math.min(4, x * 5 / w);
+                count[z]++;
+                if (sky) {
+                    zone[z]++;
+                    total++;
+                }
+            }
+        }
+        for (int i = 0; i < 25; i++) zone[i] = count[i] > 0 ? zone[i] / count[i] : 0;
+        // A coarser mask for the screen: a cell is sky when most of its four model cells are.
+        int sw = Math.max(1, w / 2);
+        int sh = Math.max(1, h / 2);
+        boolean[] mask = new boolean[sw * sh];
+        for (int y = 0; y < sh; y++) {
+            for (int x = 0; x < sw; x++) {
+                float s = 0;
+                int n = 0;
+                for (int dy = 0; dy < 2; dy++) {
+                    for (int dx = 0; dx < 2; dx++) {
+                        int yy = y * 2 + dy;
+                        int xx = x * 2 + dx;
+                        if (yy < h && xx < w) {
+                            s += p[yy * w + xx];
+                            n++;
+                        }
+                    }
+                }
+                mask[y * sw + x] = n > 0 && s / n > 0.5f;
+            }
+        }
+        return new SkyDetector.Result(mask, sw, sh, zone, total / (w * h));
+    }
+
+    @Override
+    public void close() {
+        try {
+            session.close();
+        } catch (Exception ignored) {
+        }
+    }
+}

@@ -7,3 +7,4 @@ captures/
 .DS_Store
 # Downloaded by the build
 app/src/main/assets/*.tflite
+app/src/main/assets/*.onnx

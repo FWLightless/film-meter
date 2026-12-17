@@ -1,0 +1,9 @@
+Sky segmentation model
+
+The app bundles SegFormer-B0 fine-tuned on ADE20K (nvidia/segformer-b0-finetuned-ade-512-512 on Hugging Face),
+exported to ONNX by tools/export_sky_model.py during the build. SegFormer is by NVIDIA (Xie et al., "SegFormer:
+Simple and Efficient Design for Semantic Segmentation with Transformers", NeurIPS 2021) and its weights are
+released under the NVIDIA Source Code License for SegFormer, which permits non-commercial use only. Lightless is
+a non-commercial project; anyone redistributing it commercially must replace this model.
+
+Inference uses ONNX Runtime (MIT License).
