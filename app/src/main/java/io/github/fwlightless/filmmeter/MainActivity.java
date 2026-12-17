@@ -1523,11 +1523,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
             String skyError = null;
+            SkySegmenter.Map sceneMap = null;
             try {
-                if (sky && !skyModelFailed) {
+                if (!skyModelFailed) {
                     try {
                         if (skySegmenter == null) skySegmenter = new SkySegmenter(this);
-                        skyResult = skySegmenter.detect(crop);
+                        sceneMap = skySegmenter.analyze(crop);
+                        if (sky) skyResult = sceneMap.sky;
                     } catch (Throwable e) {
                         skyModelFailed = true;
                         skyError = "天空模型不可用，改用规则判断";
@@ -1552,8 +1554,20 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 found.errors.add("识别出错");
             }
             if (skyError != null) found.errors.add(skyError);
+            double[] lights = null;
+            if (sceneMap != null) {
+                // Beaches and water from how much of the frame they cover, not from a label for the whole picture.
+                found.tags.remove("beach");
+                if (classify) {
+                    double sand = sceneMap.share[SkySegmenter.SAND];
+                    double water = sceneMap.share[SkySegmenter.WATER];
+                    if (sand >= 0.08 && sand + water >= 0.35) found.tags.add("beach");
+                    else if (water >= 0.35) found.tags.add("water");
+                }
+                lights = sceneMap.zones[SkySegmenter.LIGHT];
+            }
             ExposureAdvisor.Advice a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
-                    found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin);
+                    found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin, lights);
             final SkyDetector.Result skyFinal = skyResult;
             final SceneAnalyzer.Result foundFinal = found;
             runOnUiThread(() -> showAdvice(a, rawEv, skyFinal, foundFinal));
@@ -2787,11 +2801,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 rebuild[0].run();
             }));
             if (sceneOn) {
-                scene.addView(switchRow("天空检测", skyOn, on -> {
+                scene.addView(switchRow("天空检测（分割模型）", skyOn, on -> {
                     skyOn = on;
                     save();
                 }));
-                scene.addView(switchRow("场景分类（雪地、海边）", classifyOn, on -> {
+                scene.addView(switchRow("场景分类（雪地、海边、水面）", classifyOn, on -> {
                     classifyOn = on;
                     save();
                 }));

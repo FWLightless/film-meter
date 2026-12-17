@@ -64,6 +64,8 @@ final class ExposureAdvisor {
         double colourComp;
         /** True when the light is bluer than the film is balanced for (tungsten film in daylight). */
         boolean colourTooBlue;
+        /** Lamps in the frame were left out of the metering. */
+        boolean lightsLeftOut;
 
         boolean changed() {
             return Math.abs(ev - matrixEv) >= 1.0 / 6;
@@ -75,7 +77,8 @@ final class ExposureAdvisor {
          */
         String[] summaryLines() {
             double d = matrixEv - ev; // more exposure = positive compensation
-            String first = scene + (Math.abs(d) >= 1.0 / 6 ? " · 建议" + thirds(d) : " · 按矩阵");
+            String first = scene + (lightsLeftOut ? " · 避开灯" : "")
+                    + (Math.abs(d) >= 1.0 / 6 ? " · 建议" + thirds(d) : " · 按矩阵");
             String second = String.format(Locale.US, "高光%+.1f%s 暗部%+.1f%s", highlightStops,
                     clipsHighlights ? "!" : "", shadowStops, blocksShadows ? "!" : "").replace('-', '−');
             return new String[]{first, second};
@@ -145,15 +148,48 @@ final class ExposureAdvisor {
      */
     static Advice advise(double[] zoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
                          FilmKind kind, Intent intent, double filmOver, boolean tungstenFilm, double kelvin) {
+        return advise(zoneEv, skyFrac, subjects, tags, kind, intent, filmOver, tungstenFilm, kelvin, null);
+    }
+
+    /**
+     * Zones that are mostly a lamp in a dim scene, left out of the metering: the lamp burns out whatever the
+     * exposure, and metering it only darkens the room. Null when there are none to leave out.
+     */
+    static double[] withoutLights(double[] zoneEv, double[] lightFrac) {
+        if (lightFrac == null) return null;
+        double m = matrixEv(zoneEv, null);
+        if (Double.isNaN(m) || m >= 10) return null;
+        double[] out = zoneEv.clone();
+        int removed = 0;
+        int left = 0;
+        for (int i = 0; i < out.length && i < lightFrac.length; i++) {
+            if (Double.isNaN(out[i])) continue;
+            if (lightFrac[i] >= 0.25) {
+                out[i] = Double.NaN;
+                removed++;
+            } else {
+                left++;
+            }
+        }
+        return removed > 0 && left >= 10 ? out : null;
+    }
+
+    /** @param lightFrac share of each zone that is a light source (from scene segmentation), or null */
+    static Advice advise(double[] rawZoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
+                         FilmKind kind, Intent intent, double filmOver, boolean tungstenFilm, double kelvin,
+                         double[] lightFrac) {
         Advice a = new Advice();
-        a.matrixEv = matrixEv(zoneEv, null);
+        a.matrixEv = matrixEv(rawZoneEv, null);
         if (Double.isNaN(a.matrixEv)) {
             a.ev = Double.NaN;
             a.scene = "没有读数";
             a.basis = "";
             return a;
         }
-        double m0 = a.matrixEv;
+        double[] unlit = withoutLights(rawZoneEv, lightFrac);
+        a.lightsLeftOut = unlit != null;
+        double[] zoneEv = unlit != null ? unlit : rawZoneEv;
+        double m0 = unlit != null ? matrixEv(zoneEv, null) : a.matrixEv;
         double skyShare = 0;
         if (skyFrac != null) for (double s : skyFrac) skyShare += s / 25;
         boolean hasSky = skyShare >= 0.08;
@@ -195,6 +231,10 @@ final class ExposureAdvisor {
             e = m0 - 2.0 / 3;
             a.scene = "海边沙滩";
             a.basis = "亮沙和水面会让测光偏暗";
+        } else if (tags.contains("water") && m0 >= 11.5 && brightDominated(all, hi)) {
+            e = m0 - 1.0 / 3;
+            a.scene = "水面";
+            a.basis = "反光的水面会让测光偏暗";
         } else if (hasSky && (skyEv - landEv >= 1.5 || (m0 >= 5 && skyEv - landEv >= 0))) {
             // Expose for the ground, eased in with how much brighter the sky is, so two nearly identical
             // frames never land on either side of a threshold a stop apart.

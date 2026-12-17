@@ -138,6 +138,42 @@ public class SceneTest {
     }
 
     @Test
+    public void lampsInADimRoomAreLeftOut() {
+        // A room at EV 5 with a lamp shade (zones at EV 8, three stops up) across two central zones.
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 5);
+        z[12] = 8;
+        z[13] = 8;
+        double[] lights = new double[25];
+        lights[12] = 0.6;
+        lights[13] = 0.4;
+        ExposureAdvisor.Advice with = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, lights);
+        ExposureAdvisor.Advice without = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, null);
+        assertTrue(with.lightsLeftOut);
+        assertEquals(5, with.ev, 0.05);
+        assertTrue("lamps pull the plain reading up: " + without.ev, without.ev > with.ev + 0.2);
+        assertTrue(with.summaryLines()[0], with.summaryLines()[0].contains("避开灯"));
+        // In daylight lamps are not left out.
+        double[] bright = new double[25];
+        java.util.Arrays.fill(bright, 12);
+        assertFalse(ExposureAdvisor.advise(bright, null, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, lights)
+                .lightsLeftOut);
+    }
+
+    @Test
+    public void brightWaterGetsAThird() {
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 13);
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(),
+                Collections.singletonList("water"), ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        assertEquals("水面", a.scene);
+        assertEquals(13 - 1.0 / 3, a.ev, 1e-9);
+    }
+
+    @Test
     public void streetFurnitureIsNeverTheSubject() {
         List<ExposureAdvisor.Subject> s = new ArrayList<>();
         s.add(new ExposureAdvisor.Subject(new double[]{0.4, 0.3, 0.6, 0.9}, "停车计费器", 0.9, false, false));

@@ -15,15 +15,36 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 
 /**
- * Sky segmentation with SegFormer-B0 trained on ADE20K (150 classes, one of them sky), run with ONNX Runtime.
- * The model (exported by tools/export_sky_model.py) takes a 384 x 384 picture and returns the probability of
- * sky for each cell of a 96 x 96 grid. Unlike the colour rules in SkyDetector it knows clouds, haze and dusk
- * skies are sky, and that a pale wall is not.
+ * Scene segmentation with SegFormer-B0 trained on ADE20K (150 classes of things and surfaces), run with ONNX
+ * Runtime. The model (exported by tools/export_sky_model.py) takes a 384 x 384 picture and returns, for each
+ * cell of a 96 x 96 grid, the probability of four groups: sky, water, sand and light sources. Unlike the colour
+ * rules in SkyDetector it knows clouds, haze and dusk skies are sky, and that a pale wall is not; it sees how
+ * much of the frame is beach or water, and where lamps are. Objects and faces are left to the detectors.
  */
 final class SkySegmenter implements AutoCloseable {
     static final String MODEL = "sky_segformer_b0.onnx";
     private static final int SIZE = 384;
     private static final int OUT = SIZE / 4;
+    static final int SKY = 0;
+    static final int WATER = 1;
+    static final int SAND = 2;
+    static final int LIGHT = 3;
+    static final int GROUPS = 4;
+
+    /** What the model found: the sky (as SkyDetector reports it) and each group's share of the zones. */
+    static final class Map {
+        final SkyDetector.Result sky;
+        /** [group][zone]: share of each 5x5 metering zone that is the group (0..1). */
+        final double[][] zones;
+        /** Share of the whole frame that is each group. */
+        final double[] share;
+
+        Map(SkyDetector.Result sky, double[][] zones, double[] share) {
+            this.sky = sky;
+            this.zones = zones;
+            this.share = share;
+        }
+    }
     private static final float[] MEAN = {0.485f, 0.456f, 0.406f};
     private static final float[] STD = {0.229f, 0.224f, 0.225f};
 
@@ -47,8 +68,8 @@ final class SkySegmenter implements AutoCloseable {
         input = session.getInputNames().iterator().next();
     }
 
-    /** Sky probability of each of the 96 x 96 cells over [frame], row-major. */
-    float[] skyProbability(Bitmap frame) throws Exception {
+    /** Probability of each group for each of the 96 x 96 cells over [frame]: [group][cell], row-major. */
+    float[][] probabilities(Bitmap frame) throws Exception {
         Bitmap small = Bitmap.createScaledBitmap(frame, SIZE, SIZE, true);
         int[] px = new int[SIZE * SIZE];
         small.getPixels(px, 0, SIZE, 0, 0, SIZE, SIZE);
@@ -64,15 +85,24 @@ final class SkySegmenter implements AutoCloseable {
         try (OnnxTensor tensor = OnnxTensor.createTensor(env, data, new long[]{1, 3, SIZE, SIZE});
              OrtSession.Result result = session.run(Collections.singletonMap(input, tensor))) {
             FloatBuffer out = ((OnnxTensor) result.get(0)).getFloatBuffer();
-            float[] p = new float[OUT * OUT];
-            out.get(p);
+            float[][] p = new float[GROUPS][OUT * OUT];
+            for (int g = 0; g < GROUPS; g++) out.get(p[g]);
             return p;
         }
     }
 
-    /** The sky as SkyDetector reports it: a mask for the screen and the sky share of each metering zone. */
-    SkyDetector.Result detect(Bitmap frame) throws Exception {
-        return toResult(skyProbability(frame), OUT, OUT);
+    Map analyze(Bitmap frame) throws Exception {
+        float[][] p = probabilities(frame);
+        double[][] zones = new double[GROUPS][];
+        double[] share = new double[GROUPS];
+        SkyDetector.Result sky = null;
+        for (int g = 0; g < GROUPS; g++) {
+            SkyDetector.Result r = toResult(p[g], OUT, OUT);
+            zones[g] = r.zoneFraction;
+            share[g] = r.share;
+            if (g == SKY) sky = r;
+        }
+        return new Map(sky, zones, share);
     }
 
     static SkyDetector.Result toResult(float[] p, int w, int h) {
