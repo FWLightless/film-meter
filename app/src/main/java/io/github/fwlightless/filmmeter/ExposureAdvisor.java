@@ -175,12 +175,18 @@ final class ExposureAdvisor {
             e = m0 - 2.0 / 3;
             a.scene = "海边沙滩";
             a.basis = "亮沙和水面会让测光偏暗";
-        } else if (hasSky && skyEv - landEv >= 1.5) {
-            a.scene = skyEv - landEv >= 3 ? "强逆光" : "天空较亮";
+        } else if (hasSky && (skyEv - landEv >= 1.5 || (m0 >= 5 && skyEv - landEv >= 0))) {
+            // Expose for the ground, eased in with how much brighter the sky is, so two nearly identical
+            // frames never land on either side of a threshold a stop apart.
+            double d = skyEv - landEv;
+            a.scene = d >= 3 ? "强逆光" : d >= 1.5 ? "天空较亮" : "风景";
             if (kind == FilmKind.SLIDE) {
-                e = (landEv + m0) / 2;
+                // Reversal film: meet the sky half way once it is well above the ground.
+                double w = Math.max(0, Math.min(1, d - 1));
+                e = m0 + w * (landEv - m0) / 2;
                 a.basis = "地面和天空折中";
             } else {
+                // Negative film keeps the sky anyway; the ground needs the density.
                 e = landEv;
                 a.basis = "按地面测光，天空交给扫描";
             }

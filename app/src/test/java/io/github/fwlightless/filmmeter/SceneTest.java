@@ -72,6 +72,25 @@ public class SceneTest {
     }
 
     @Test
+    public void overcastSkylinesThatLookAlikeGetAlikeSuggestions() {
+        // Two overcast skylines from the same balcony, zone readings from the app (2026-12-17). The sky is a
+        // stop and a half above the ground in both; they used to fall either side of the threshold.
+        double[] a = {14.0, 14.0, 14.0, 13.9, 13.1, 13.7, 13.7, 13.7, 13.6, 13.7, 12.6, 12.8, 12.8, 12.7, 12.8,
+                11.6, 11.6, 11.8, 11.6, 12.0, 11.6, 11.4, 11.3, 11.5, 11.7};
+        double[] b = {14.3, 14.3, 14.2, 14.1, 14.1, 13.9, 13.9, 13.8, 13.8, 13.8, 12.7, 12.9, 12.8, 12.8, 12.7,
+                12.0, 11.6, 11.5, 11.7, 11.8, 12.1, 12.0, 11.8, 11.8, 11.5};
+        for (ExposureAdvisor.FilmKind k : ExposureAdvisor.FilmKind.values()) {
+            ExposureAdvisor.Advice x = ExposureAdvisor.advise(a, skyTopRows(2), new ArrayList<>(),
+                    Collections.emptyList(), k, ExposureAdvisor.Intent.AUTO);
+            ExposureAdvisor.Advice y = ExposureAdvisor.advise(b, skyTopRows(2), new ArrayList<>(),
+                    Collections.emptyList(), k, ExposureAdvisor.Intent.AUTO);
+            double dx = x.matrixEv - x.ev;
+            double dy = y.matrixEv - y.ev;
+            assertEquals(k + " " + dx + " vs " + dy, dx, dy, 0.25);
+        }
+    }
+
+    @Test
     public void cityWithAStripOfLakeIsNotABeach() {
         // Toronto from above with Lake Ontario along one side, zone readings from the app (2026-12-17).
         double[] z = {12.1, 12.3, 11.9, 13.0, 14.0, 12.0, 12.0, 12.2, 12.6, 14.0, 11.2, 11.9, 12.4, 12.7, 13.9,
