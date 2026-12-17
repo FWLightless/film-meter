@@ -124,6 +124,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean filmCompOn = true;
     /** Light for the colour compensation: 0 measured, 1 daylight, 2 tungsten / warm lamps. */
     private int lightSource;
+    private LightSensors lightSensors;
     /** Shots recorded after Measure; the roll in the camera and the next frame number on it. */
     private ShotLog shotLog;
     private int rollNo = 1;
@@ -905,6 +906,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (lightSensors == null) lightSensors = new LightSensors(this);
+        lightSensors.start();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA);
         } else {
@@ -925,6 +928,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     @Override
     protected void onPause() {
         resumed = false;
+        if (lightSensors != null) lightSensors.stop();
         stopEngine();
         super.onPause();
     }
@@ -1458,6 +1462,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return ExposureAdvisor.FilmKind.NEGATIVE;
     }
 
+    /**
+     * Colour temperature of the light: the phone's colour sensor when it has one (it sees the light, not the
+     * subject's colours), else the camera's white balance.
+     */
+    private double lightKelvin(MeterEngine.Reading r) {
+        double k = lightSensors != null ? lightSensors.kelvin() : Double.NaN;
+        return !Double.isNaN(k) ? k : r != null ? r.kelvin : Double.NaN;
+    }
+
     /** Freezes the frame and starts recognition; false if there is no picture to work on. */
     private boolean startAnalysis(MeterEngine.Reading reading) {
         android.graphics.Bitmap full = pendingFrame != null ? pendingFrame : grabPreview();
@@ -1500,7 +1513,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         final boolean tungstenFilm = film != null && film.tungsten();
         final double kelvin = !filmCompOn ? Double.NaN
                 : lightSource == 1 ? 5500 : lightSource == 2 ? 3200
-                : ExposureAdvisor.brightnessPrior(reading.kelvin, ExposureAdvisor.matrixEv(zones, null));
+                : ExposureAdvisor.brightnessPrior(lightKelvin(reading), ExposureAdvisor.matrixEv(zones, null));
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
@@ -1798,7 +1811,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (Math.abs(r.colourStops) >= 0.05) {
                 state += String.format(Locale.US, " · 光色修正 %+.1f", r.colourStops);
             }
-            if (!Double.isNaN(r.kelvin)) state += String.format(Locale.US, " · 约 %dK", Math.round(r.kelvin / 100) * 100);
+            double k = lightKelvin(r);
+            if (!Double.isNaN(k)) state += String.format(Locale.US, " · 约 %dK", Math.round(k / 100) * 100);
             else if (!Double.isNaN(r.redGreen)) state += String.format(Locale.US, " · R/G %.2f", r.redGreen);
             lines.add(state);
             if (r.gainRaised) lines.add("极暗：手机已提高 ISO，建议用参考表核对");
@@ -2855,6 +2869,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                         r.blueGreen, r.colourStops, r.lumaSource, lumaMode ? "" : "（已关闭）"));
                 if (!Double.isNaN(r.kelvin)) sb.append(String.format(Locale.US, " · 色温约 %.0fK", r.kelvin));
                 if (!Double.isNaN(r.sceneKelvin)) sb.append(String.format(Locale.US, "（画面平均 %.0fK）", r.sceneKelvin));
+                if (lightSensors != null && lightSensors.source() != null) {
+                    sb.append(String.format(Locale.US, "\n颜色传感器（%s）%.0fK · 相机白平衡 %.0fK", lightSensors.source(),
+                            lightSensors.kelvin(), r.kelvin));
+                }
+                if (lightSensors != null && !Double.isNaN(lightSensors.flickerHz())) {
+                    sb.append(String.format(Locale.US, " · 频闪 %.0fHz", lightSensors.flickerHz()));
+                }
             } else {
                 sb.append("\n光色：没有拿到红蓝通道数据");
             }
