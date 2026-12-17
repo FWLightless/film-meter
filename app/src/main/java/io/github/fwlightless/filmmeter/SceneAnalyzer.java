@@ -25,13 +25,13 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * On-device recognition with MediaPipe: objects (EfficientDet-Lite0, COCO), faces (BlazeFace) and an image
+ * On-device recognition with MediaPipe: objects (EfficientDet-Lite2, COCO), faces (BlazeFace) and an image
  * classifier (EfficientNet-Lite0, ImageNet) used for scene tags. Models are bundled in the app's assets and
  * loaded on first use. Every model is optional: if one fails to load, the others still run.
  */
 final class SceneAnalyzer implements AutoCloseable {
     private static final String TAG = "Lightless";
-    static final String OBJECT_MODEL = "efficientdet_lite0.tflite";
+    static final String OBJECT_MODEL = "efficientdet_lite2.tflite";
     static final String FACE_MODEL = "blaze_face_short_range.tflite";
     static final String CLASSIFIER_MODEL = "efficientnet_lite0.tflite";
 
