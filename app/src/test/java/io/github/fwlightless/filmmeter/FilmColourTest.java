@@ -84,7 +84,7 @@ public class FilmColourTest {
     public void tungstenFilmInDaylightGetsTwoThirds() {
         ExposureAdvisor.Advice a = advise(even(13), ExposureAdvisor.FilmKind.NEGATIVE, 0, true, 5600);
         assertEquals(13 - 2.0 / 3, a.ev, 1e-9);
-        assertEquals("日光+⅔", a.extras());
+        assertEquals("光偏冷+⅔", a.extras());
         // The placement on the film is unchanged.
         assertEquals(0, a.highlightStops, 1e-9);
         // Sunrise light is already warm: little or nothing.
@@ -99,7 +99,7 @@ public class FilmColourTest {
     public void daylightFilmUnderLampsGetsTwoThirds() {
         ExposureAdvisor.Advice a = advise(even(7), ExposureAdvisor.FilmKind.NEGATIVE, 0, false, 2900);
         assertEquals(2.0 / 3, a.colourComp, 1e-9);
-        assertEquals("暖光+⅔", a.extras());
+        assertEquals("光偏暖+⅔", a.extras());
         assertEquals(0, advise(even(13), ExposureAdvisor.FilmKind.NEGATIVE, 0, false, 5600).colourComp, 1e-9);
     }
 
@@ -133,7 +133,7 @@ public class FilmColourTest {
     public void bothTogether() {
         ExposureAdvisor.Advice a = advise(even(13), ExposureAdvisor.FilmKind.NEGATIVE, 1.0 / 3, true, 5800);
         assertEquals(13 - 1, a.ev, 1e-9);
-        assertEquals("胶卷+⅓ 日光+⅔", a.extras());
+        assertEquals("胶卷+⅓ 光偏冷+⅔", a.extras());
         assertEquals("普通场景 · 建议+1", a.summaryLines()[0]);
     }
 

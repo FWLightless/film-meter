@@ -87,13 +87,14 @@ final class ExposureAdvisor {
             return new String[]{first, second};
         }
 
-        /** The film and light-colour parts of the suggestion, e.g. "胶卷+⅓ 日光+⅔", or "" when none. */
+        /** The film and light-colour parts of the suggestion, e.g. "胶卷+⅓ 光偏冷+⅔", or "" when none. */
         String extras() {
             StringBuilder b = new StringBuilder();
             if (Math.round(filmComp * 3) != 0) b.append("胶卷").append(thirds(filmComp));
             if (Math.round(colourComp * 3) != 0) {
                 if (b.length() > 0) b.append(' ');
-                b.append(colourTooBlue ? "日光" : "暖光").append(thirds(colourComp));
+                // Relative to the film's balance: LED room light can be too cold for a tungsten stock.
+                b.append(colourTooBlue ? "光偏冷" : "光偏暖").append(thirds(colourComp));
             }
             return b.toString();
         }

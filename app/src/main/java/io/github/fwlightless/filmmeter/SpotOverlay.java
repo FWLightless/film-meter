@@ -1,5 +1,8 @@
 package io.github.fwlightless.filmmeter;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -46,6 +49,7 @@ final class SpotOverlay extends View {
     private final Paint skyFill = new Paint();
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint boxChosen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint boxFaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint zoneText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint zoneShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -78,6 +82,10 @@ final class SpotOverlay extends View {
         boxPaint.setStyle(Paint.Style.STROKE);
         boxPaint.setStrokeWidth(1.5f * density);
         boxPaint.setColor(Color.argb(200, 255, 255, 255));
+        boxFaint.setStyle(Paint.Style.STROKE);
+        boxFaint.setStrokeWidth(1f * density);
+        boxFaint.setColor(Color.argb(110, 255, 255, 255));
+        boxFaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{6 * density, 4 * density}, 0));
         boxChosen.setStyle(Paint.Style.STROKE);
         boxChosen.setStrokeWidth(2.5f * density);
         boxChosen.setColor(Color.rgb(255, 196, 0));
@@ -117,18 +125,35 @@ final class SpotOverlay extends View {
             }
         }
         if (subjects != null) {
-            for (ExposureAdvisor.Subject s : subjects) {
+            // The chosen subject first, so its label gets its natural place; the rest move down out of its way.
+            List<ExposureAdvisor.Subject> order = new ArrayList<>(subjects);
+            if (chosen != null && order.remove(chosen)) order.add(0, chosen);
+            List<RectF> placed = new ArrayList<>();
+            float th = label.getTextSize();
+            for (ExposureAdvisor.Subject s : order) {
                 RectF b = new RectF((float) (f.left + s.box[0] * f.width()), (float) (f.top + s.box[1] * f.height()),
                         (float) (f.left + s.box[2] * f.width()), (float) (f.top + s.box[3] * f.height()));
-                Paint p = s == chosen ? boxChosen : boxPaint;
+                // Things that can never be the subject (furniture, screens) are only sketched in.
+                Paint p = s == chosen ? boxChosen : s.eligible ? boxPaint : boxFaint;
                 canvas.drawRect(b, shadow);
                 canvas.drawRect(b, p);
                 String text = s.label;
-                float ty = b.top - 6 > f.top + label.getTextSize() ? b.top - 6 : b.top + label.getTextSize() + 4;
-                canvas.drawText(text, b.left + 4, ty, labelShadow);
-                canvas.drawText(text, b.left + 4, ty, label);
+                float tw = label.measureText(text);
+                float ty = b.top - 6 > f.top + th ? b.top - 6 : b.top + th + 4;
+                RectF r = new RectF(b.left + 2, ty - th, b.left + 6 + tw, ty + 4);
+                for (int tries = 0; tries < 6 && overlapsAny(r, placed); tries++) r.offset(0, th + 4);
+                placed.add(r);
+                label.setAlpha(s.eligible || s == chosen ? 255 : 150);
+                canvas.drawText(text, b.left + 4, r.bottom - 4, labelShadow);
+                canvas.drawText(text, b.left + 4, r.bottom - 4, label);
             }
+            label.setAlpha(255);
         }
+    }
+
+    private static boolean overlapsAny(RectF r, List<RectF> placed) {
+        for (RectF p : placed) if (RectF.intersects(r, p)) return true;
+        return false;
     }
 
     /** Diagnostics: EV100 of each cell of a 5x5 grid over the frame (row-major), or null to hide. */
