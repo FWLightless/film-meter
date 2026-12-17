@@ -1519,9 +1519,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private void refreshStatus() {
         List<String> lines = new ArrayList<>();
         if (advice != null && !live) {
-            lines.add(adviceShowingRaw
-                    ? String.format(Locale.US, "原始读数 EV %.1f · 点此换回建议", adviceRawEv + fineSixths / 6.0)
-                    : advice.summary());
+            // The status has room for two lines: give both to the suggestion.
+            if (adviceShowingRaw) {
+                measureStatus.setText(String.format(Locale.US, "原始读数 EV %.1f\n点此换回建议",
+                        adviceRawEv + fineSixths / 6.0));
+            } else {
+                String[] l = advice.summaryLines();
+                measureStatus.setText(l[0] + "\n" + l[1]);
+            }
+            busyText.setVisibility(View.INVISIBLE);
+            return;
         }
         String points = pointSummary(scaleEv, totalCompStops());
         if (points != null) lines.add(points);

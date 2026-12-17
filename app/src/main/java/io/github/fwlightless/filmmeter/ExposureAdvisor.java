@@ -54,16 +54,14 @@ final class ExposureAdvisor {
             return Math.abs(ev - matrixEv) >= 1.0 / 6;
         }
 
-        /** One line for the screen. */
-        String summary() {
-            StringBuilder sb = new StringBuilder(scene);
+        /** Two short lines for the screen: the scene and suggestion, then where the extremes land. */
+        String[] summaryLines() {
             double d = matrixEv - ev; // more exposure = positive compensation
-            if (Math.abs(d) >= 1.0 / 6) sb.append(" · 建议 ").append(thirds(d));
-            else sb.append(" · 与矩阵一致");
-            sb.append(String.format(Locale.US, " · 高光 %+.1f 暗部 %+.1f", highlightStops, shadowStops));
-            if (clipsHighlights) sb.append(" · 高光会过曝");
-            if (blocksShadows) sb.append(" · 暗部会死黑");
-            return sb.toString();
+            String first = scene + (Math.abs(d) >= 1.0 / 6 ? " · 建议 " + thirds(d) : " · 按矩阵");
+            String second = String.format(Locale.US, "高光 %+.1f · 暗部 %+.1f", highlightStops, shadowStops);
+            if (clipsHighlights) second += " · 高光过曝";
+            else if (blocksShadows) second += " · 暗部死黑";
+            return new String[]{first, second};
         }
     }
 
@@ -144,7 +142,7 @@ final class ExposureAdvisor {
             }
         } else if (m0 < 5) {
             e = m0;
-            a.scene = "弱光";
+            a.scene = hi - lo >= 3 ? "夜景" : "弱光";
             a.basis = "按矩阵";
         } else {
             e = m0;
@@ -162,6 +160,11 @@ final class ExposureAdvisor {
                 a.basis = "保暗部";
                 break;
             default:
+                if (m0 < 5) {
+                    // Night: the darkest zones are night sky and unlit areas, which should stay black. Lifting
+                    // them would only burn out the lights.
+                    break;
+                }
                 if (kind == FilmKind.SLIDE) {
                     // Reversal film: blown highlights are clear film and cannot be saved.
                     if (hi - e > head) e = hi - head;

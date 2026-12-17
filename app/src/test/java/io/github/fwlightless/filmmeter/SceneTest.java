@@ -40,6 +40,19 @@ public class SceneTest {
     }
 
     @Test
+    public void nightSkylineKeepsTheSkyBlack() {
+        // Toronto skyline at night, zone readings from the app (2026-12-17): the dark zones are night sky.
+        double[] z = {-3.3, -3.3, -3.2, -3.4, -3.5, -2.6, -2.3, -1.8, -2.8, -3.0, -0.6, -0.3, -0.6, -0.6, -1.0,
+                -1.1, -0.9, 1.4, 0.3, -0.2, -2.8, -0.5, -0.1, -0.1, 0.2};
+        for (ExposureAdvisor.FilmKind k : ExposureAdvisor.FilmKind.values()) {
+            ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
+                    k, ExposureAdvisor.Intent.AUTO);
+            assertEquals(k + " night follows the matrix", a.matrixEv, a.ev, 1e-9);
+            assertEquals("夜景", a.scene);
+        }
+    }
+
+    @Test
     public void evenSceneIsLeftAlone() {
         double[] z = new double[25];
         java.util.Arrays.fill(z, 10);
