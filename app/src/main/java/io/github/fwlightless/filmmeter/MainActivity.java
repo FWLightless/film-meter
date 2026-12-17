@@ -122,6 +122,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean facesOn = true;
     /** Recommendation adds what the film likes and what the light colour costs it. */
     private boolean filmCompOn = true;
+    /** Shots recorded after Measure; the roll in the camera and the next frame number on it. */
+    private ShotLog shotLog;
+    private int rollNo = 1;
+    private int nextFrame = 1;
+    private double lastAperture = 8;
+    /** Bottom of the panel: the wheels, or after a Measure the record / continue buttons. */
+    private View paramsBox;
+    private View actionBox;
+    private TextView recordSub;
+    private TextView rollLine;
     private int sceneIntent;
     private SceneAnalyzer analyzer;
     private final java.util.concurrent.ExecutorService analysisThread =
@@ -272,6 +282,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         objectsOn = prefs.getBoolean("objectsOn", true);
         facesOn = prefs.getBoolean("facesOn", true);
         filmCompOn = prefs.getBoolean("filmCompOn", true);
+        rollNo = Math.max(1, prefs.getInt("rollNo", 1));
+        nextFrame = Math.max(1, prefs.getInt("nextFrame", 1));
+        lastAperture = prefs.getFloat("lastAperture", 8f);
         sceneIntent = clampInt(prefs.getInt("sceneIntent", 0), 0, 2);
         preferAdvice = prefs.getBoolean("preferAdvice", true);
         highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
@@ -344,6 +357,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("objectsOn", objectsOn)
                 .putBoolean("facesOn", facesOn)
                 .putBoolean("filmCompOn", filmCompOn)
+                .putInt("rollNo", rollNo)
+                .putInt("nextFrame", nextFrame)
+                .putFloat("lastAperture", (float) lastAperture)
                 .putInt("sceneIntent", sceneIntent)
                 .putBoolean("preferAdvice", preferAdvice)
                 .putInt("highlightPlace", highlightPlace)
@@ -383,6 +399,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void setFilm(Film film) {
+        Film old = currentFilm();
+        if (film != null && (old == null || !old.id.equals(film.id)) && log().count(rollNo) > 0) {
+            // A different film is a different roll.
+            rollNo++;
+            nextFrame = 1;
+            Toast.makeText(this, "换了胶卷：从第 " + rollNo + " 卷第 1 张开始记录", Toast.LENGTH_SHORT).show();
+        }
         CameraProfile p = activeProfile();
         String id = film != null ? film.id : null;
         if (p != null) {
@@ -643,7 +666,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         pickers.addView(compWheel, new LinearLayout.LayoutParams(0, dp(108), 1f));
         pickers.addView(filterWheel, new LinearLayout.LayoutParams(0, dp(108), 1f));
         wheels.addView(pickers, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
-        panel.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
+        LinearLayout params = new LinearLayout(this);
+        params.setOrientation(LinearLayout.VERTICAL);
+        params.addView(wheels, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
 
         LinearLayout labels = new LinearLayout(this);
         labels.setOrientation(LinearLayout.HORIZONTAL);
@@ -667,7 +692,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             save();
             refreshAll();
         }), new LinearLayout.LayoutParams(0, dp(26), 1f));
-        panel.addView(labels);
+        params.addView(labels);
+        paramsBox = params;
+        actionBox = buildActionBox();
+        actionBox.setVisibility(View.GONE);
+        FrameLayout bottom = new FrameLayout(this);
+        bottom.addView(params, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottom.addView(actionBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(140)));
+        panel.addView(bottom);
 
         panelView = panel;
         arrangeSides();
@@ -1682,6 +1715,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void refreshReading() {
         if (scaleView == null) return;
+        refreshBottom();
         buildScale(scaleEv);
         refreshStatus();
         refreshPointOverlay();
@@ -1858,6 +1892,401 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         save();
         applyZoomAndRegions();
         refreshAll();
+    }
+
+    // =========================================================================================================
+    // Recording shots: after a Measure the wheels give way to 记录 and 继续取景, as on Zone. A shot is recorded
+    // only when the user says so, so repeated Measures to check the reading leave nothing behind.
+
+    private ShotLog log() {
+        if (shotLog == null) shotLog = new ShotLog(new java.io.File(getFilesDir(), "shots"));
+        return shotLog;
+    }
+
+    private View buildActionBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout record = new LinearLayout(this);
+        record.setOrientation(LinearLayout.VERTICAL);
+        record.setGravity(Gravity.CENTER);
+        record.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 0, 0, 0)), round(TAN, 30), null));
+        TextView recordTitle = text("记录", T_TITLE, INK);
+        recordTitle.setGravity(Gravity.CENTER);
+        record.addView(recordTitle);
+        recordSub = text("", T_LABEL, INK);
+        recordSub.setGravity(Gravity.CENTER);
+        recordSub.setPadding(0, dp(6), 0, 0);
+        recordSub.setSingleLine(true);
+        record.addView(recordSub);
+        record.setOnClickListener(v -> showRecordDialog());
+
+        LinearLayout resume = new LinearLayout(this);
+        resume.setOrientation(LinearLayout.VERTICAL);
+        resume.setGravity(Gravity.CENTER);
+        resume.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 0, 0, 0)),
+                round(Color.WHITE, 30), null));
+        TextView resumeTitle = text("继续取景", T_TITLE, INK);
+        resumeTitle.setGravity(Gravity.CENTER);
+        resume.addView(resumeTitle);
+        TextView resumeSub = text("读数保留在刻度上", T_LABEL, MUTED_INK);
+        resumeSub.setGravity(Gravity.CENTER);
+        resumeSub.setPadding(0, dp(6), 0, 0);
+        resumeSub.setSingleLine(true);
+        resume.addView(resumeSub);
+        resume.setOnClickListener(v -> {
+            if (analyzing || preciseWaiting) return;
+            unfreeze();
+            refreshReading();
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.setMargins(0, 0, dp(5), 0);
+        row.addView(record, lp);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        rp.setMargins(dp(5), 0, 0, 0);
+        row.addView(resume, rp);
+        box.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
+
+        rollLine = text("", T_SMALL + 1, MUTED);
+        rollLine.setGravity(Gravity.CENTER);
+        rollLine.setSingleLine(true);
+        rollLine.setEllipsize(TextUtils.TruncateAt.END);
+        rollLine.setOnClickListener(v -> showLogPage());
+        box.addView(rollLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
+        return box;
+    }
+
+    /** The record buttons while a Measure is held on screen; the wheels otherwise. */
+    private void refreshBottom() {
+        if (actionBox == null) return;
+        boolean held = frozen() && !live && !analyzing && !preciseWaiting && progressLabel == null
+                && !Double.isNaN(scaleEv);
+        actionBox.setVisibility(held ? View.VISIBLE : View.GONE);
+        paramsBox.setVisibility(held ? View.INVISIBLE : View.VISIBLE);
+        if (held) {
+            recordSub.setText("第 " + nextFrame + " 张");
+            rollLine.setText("第 " + rollNo + " 卷 · 已记 " + log().count(rollNo) + " 张 · 查看记录 ›");
+        }
+    }
+
+    /** Shutter time shown for [aperture] at the EV on the scale, as the camera would be set; null if none. */
+    private String shutterAt(double aperture) {
+        if (Double.isNaN(scaleEv)) return null;
+        CameraProfile p = activeProfile();
+        ExposureMath.Scale shutters = ExposureMath.shutterScale(shutterStep)
+                .between(p != null && !pinhole ? p.fastest : 1.0 / 8000, p != null && !pinhole ? p.slowest : 60);
+        double t = ExposureMath.shutterFor(scaleEv, currentIso(), aperture, totalCompStops());
+        if (shutters.size() == 0) return ExposureMath.formatDuration(t);
+        double fastest = shutters.values[0];
+        double slowest = shutters.values[shutters.size() - 1];
+        if (t < fastest / Math.pow(2, 1.0 / 6)) return "<" + shutters.names[0];
+        if (t <= slowest * Math.pow(2, 1.0 / 6)) return shutters.names[shutters.nearest(t)];
+        Film film = currentFilm();
+        if (film != null) {
+            Film.Correction c = film.correct(t);
+            if (c.corrected) return ExposureMath.formatDuration(c.seconds) + "*";
+        }
+        return ExposureMath.formatDuration(t);
+    }
+
+    private void showRecordDialog() {
+        if (Double.isNaN(scaleEv)) return;
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(16), dp(18), dp(12));
+        body.setBackground(round(CARD, 24));
+
+        final int[] frame = {nextFrame};
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("", 18, Color.WHITE);
+        Runnable showFrame = () -> title.setText("第 " + rollNo + " 卷 · 第 " + frame[0] + " 张");
+        showFrame.run();
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView minus = text("−", 20, TAN);
+        TextView plus = text("+", 20, TAN);
+        for (TextView t : new TextView[]{minus, plus}) {
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(round(CARD_HI, 18));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(40), dp(36));
+            bp.setMargins(dp(6), 0, 0, 0);
+            head.addView(t, bp);
+        }
+        minus.setOnClickListener(v -> {
+            frame[0] = Math.max(1, frame[0] - 1);
+            showFrame.run();
+        });
+        plus.setOnClickListener(v -> {
+            frame[0]++;
+            showFrame.run();
+        });
+        body.addView(head);
+
+        Film film = currentFilm();
+        String source = advice != null && !adviceShowingRaw ? "推荐" : "测光";
+        TextView info = text(String.format(Locale.US, "%s EV %.1f · %s · ISO %d", source, scaleEv,
+                film != null ? film.displayName() : "未选胶卷", currentIso()), 13, MUTED);
+        info.setPadding(0, dp(8), 0, dp(4));
+        body.addView(info);
+        body.addView(caption("点你实际用的光圈（快门按刻度算好，* 为倒易律补偿后）"));
+
+        CameraProfile p = activeProfile();
+        double widest = pinhole ? 90 : p != null ? p.maxAperture : 1.4;
+        double narrowest = pinhole ? 512 : p != null ? p.minAperture : 22;
+        ExposureMath.Scale apertures = ExposureMath.apertureScale(ExposureMath.STEP_FULL).between(widest, narrowest);
+        int pick = apertures.size() > 0 ? apertures.nearest(lastAperture) : -1;
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        EditText note = field("备注（可不填）", InputType.TYPE_CLASS_TEXT);
+        for (int i = 0; i < apertures.size(); i++) {
+            final double n = apertures.values[i];
+            final String an = "f/" + apertures.names[i];
+            final String sh = shutterAt(n);
+            boolean on = i == pick;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(14), dp(10), dp(14), dp(10));
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 255, 255, 255)),
+                    round(on ? Color.rgb(77, 60, 40) : CARD_HI, 14), null));
+            item.addView(text(an, 16, on ? TAN : Color.WHITE),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            item.addView(text(sh != null ? sh : "—", 16, on ? TAN : Color.WHITE));
+            item.setOnClickListener(v -> {
+                lastAperture = n;
+                saveShot(frame[0], an, sh != null ? sh : "", note.getText().toString().trim());
+                d.dismiss();
+            });
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ip.setMargins(0, 0, 0, dp(6));
+            list.addView(item, ip);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        body.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250)));
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        np.setMargins(0, dp(10), 0, dp(4));
+        body.addView(note, np);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.END);
+        buttons.addView(outlineButton("取消", v -> d.dismiss()));
+        View gap = new View(this);
+        buttons.addView(gap, new LinearLayout.LayoutParams(dp(10), 1));
+        buttons.addView(outlineButton("只记读数", v -> {
+            saveShot(frame[0], "", "", note.getText().toString().trim());
+            d.dismiss();
+        }));
+        body.addView(buttons);
+
+        d.setContentView(body);
+        if (d.getWindow() != null) {
+            d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            d.getWindow().setLayout(Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+    }
+
+    private void saveShot(int frame, String aperture, String shutter, String note) {
+        ShotLog.Shot s = new ShotLog.Shot();
+        Film film = currentFilm();
+        s.roll = rollNo;
+        s.frame = frame;
+        s.time = System.currentTimeMillis();
+        s.film = film != null ? film.displayName() : "";
+        s.iso = currentIso();
+        s.comp = compThirds / 3.0;
+        s.filter = filterThirds / 3.0;
+        s.mode = MODE_SHORT[modeIndex];
+        s.ev = scaleEv;
+        boolean suggested = advice != null && !adviceShowingRaw;
+        s.source = suggested ? "推荐" : "测光";
+        if (advice != null) {
+            s.meteredEv = adviceRawEv + fineSixths / 6.0;
+            s.suggestedEv = advice.ev + fineSixths / 6.0;
+            s.scene = advice.scene;
+            s.extras = advice.extras();
+        } else {
+            s.meteredEv = scaleEv;
+        }
+        MeterEngine.Reading r = measuredReading != null ? measuredReading : lastReading;
+        if (r != null) {
+            s.kelvin = r.kelvin;
+            if (r.zoneEv != null) s.zones = r.zoneEv.clone();
+        }
+        if (lastAnalysedZones != null && advice != null) s.zones = lastAnalysedZones.clone();
+        s.aperture = aperture;
+        s.shutter = shutter;
+        s.note = note;
+        s.picture = savePicture(s.time);
+        log().add(s);
+        nextFrame = frame + 1;
+        save();
+        refreshBottom();
+        measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+        Toast.makeText(this, "已记录第 " + frame + " 张", Toast.LENGTH_SHORT).show();
+    }
+
+    /** A small picture of the frozen frame (the film's framing, brightened like the screen); "" if none. */
+    private String savePicture(long time) {
+        android.graphics.drawable.Drawable dr = frozenView.getDrawable();
+        if (!(dr instanceof android.graphics.drawable.BitmapDrawable)) return "";
+        android.graphics.Bitmap full = ((android.graphics.drawable.BitmapDrawable) dr).getBitmap();
+        if (full == null) return "";
+        try {
+            RectF fv = currentFormat().isNone() ? clampUnit(toFrame(new RectF(0f, 0f, 1f, 1f))) : frameFull();
+            int x = Math.round(fv.left * full.getWidth());
+            int y = Math.round(fv.top * full.getHeight());
+            int cw = Math.max(1, Math.min(full.getWidth() - x, Math.round(fv.width() * full.getWidth())));
+            int ch = Math.max(1, Math.min(full.getHeight() - y, Math.round(fv.height() * full.getHeight())));
+            int w = Math.min(360, cw);
+            int h = Math.max(1, Math.round(w * (float) ch / cw));
+            android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(out);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+            paint.setColorFilter(gainFilter(previewGain));
+            c.drawBitmap(full, new android.graphics.Rect(x, y, x + cw, y + ch), new android.graphics.Rect(0, 0, w, h), paint);
+            java.io.File dir = log().dir();
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            String name = "shot_" + time + ".jpg";
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(dir, name))) {
+                out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, o);
+            }
+            return name;
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private void showLogPage() {
+        LinearLayout body = pageBody();
+        Dialog d = page("测光记录", body, true);
+        Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            body.removeAllViews();
+            Film film = currentFilm();
+            LinearLayout now = card("正在拍");
+            now.addView(text("第 " + rollNo + " 卷 · " + (film != null ? film.displayName() : "未选胶卷")
+                    + " · 下一张第 " + nextFrame + " 张", 15, Color.WHITE));
+            now.addView(caption("按 Measure 后点「记录」保存当时的读数和画面。换胶卷会自动开新卷。"));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(outlineButton("换新卷", v -> new AlertDialog.Builder(this)
+                    .setMessage("开始第 " + (rollNo + 1) + " 卷，从第 1 张记起？")
+                    .setPositiveButton("开始", (x, w) -> {
+                        rollNo++;
+                        nextFrame = 1;
+                        save();
+                        rebuild[0].run();
+                    }).setNegativeButton("取消", null).show()));
+            View gap = new View(this);
+            row.addView(gap, new LinearLayout.LayoutParams(dp(10), 1));
+            row.addView(outlineButton("导出本卷", v -> shareCsv(log().roll(rollNo), "第 " + rollNo + " 卷")));
+            View gap2 = new View(this);
+            row.addView(gap2, new LinearLayout.LayoutParams(dp(10), 1));
+            row.addView(outlineButton("导出全部", v -> {
+                List<ShotLog.Shot> all = new ArrayList<>(log().shots());
+                all.sort((a, b) -> a.roll != b.roll ? Integer.compare(a.roll, b.roll) : Integer.compare(a.frame, b.frame));
+                shareCsv(all, "全部记录");
+            }));
+            now.addView(row);
+            body.addView(now, cardParams());
+
+            List<ShotLog.Shot> shots = log().shots();
+            if (shots.isEmpty()) {
+                body.addView(caption("还没有记录。"));
+                return;
+            }
+            java.util.TreeSet<Integer> rolls = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+            for (ShotLog.Shot s : shots) rolls.add(s.roll);
+            for (int roll : rolls) {
+                List<ShotLog.Shot> list = log().roll(roll);
+                TextView h = text("第 " + roll + " 卷 · " + list.size() + " 张"
+                        + (list.isEmpty() ? "" : " · " + list.get(0).film), 14, TAN);
+                h.setPadding(dp(4), dp(6), 0, dp(8));
+                body.addView(h);
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    ShotLog.Shot s = list.get(i);
+                    body.addView(shotItem(s, () -> new AlertDialog.Builder(this)
+                            .setMessage("删除第 " + s.roll + " 卷第 " + s.frame + " 张的记录？")
+                            .setPositiveButton("删除", (x, w) -> {
+                                log().remove(s);
+                                rebuild[0].run();
+                            }).setNegativeButton("取消", null).show()));
+                }
+            }
+            View gap3 = new View(this);
+            body.addView(gap3, new LinearLayout.LayoutParams(1, dp(12)));
+            body.addView(outlineButton("清空全部记录", v -> new AlertDialog.Builder(this)
+                    .setMessage("删除所有记录和图片？卷号从 1 重新开始。")
+                    .setPositiveButton("清空", (x, w) -> {
+                        log().clear();
+                        rollNo = 1;
+                        nextFrame = 1;
+                        save();
+                        rebuild[0].run();
+                    }).setNegativeButton("取消", null).show()));
+        };
+        rebuild[0].run();
+        d.setOnDismissListener(x -> refreshAll());
+    }
+
+    private View shotItem(ShotLog.Shot s, Runnable onLongPress) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(10), dp(10), dp(14), dp(10));
+        item.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 255, 255, 255)), round(CARD, 18), null));
+        android.widget.ImageView pic = new android.widget.ImageView(this);
+        pic.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        pic.setBackground(round(Color.BLACK, 8));
+        pic.setClipToOutline(true);
+        if (!s.picture.isEmpty()) {
+            java.io.File f = new java.io.File(log().dir(), s.picture);
+            if (f.exists()) pic.setImageBitmap(android.graphics.BitmapFactory.decodeFile(f.getPath()));
+        }
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(dp(72), dp(54));
+        pp.setMargins(0, 0, dp(12), 0);
+        item.addView(pic, pp);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(s.title(), 15, Color.WHITE));
+        TextView dt = text(s.detail(), 12, MUTED);
+        dt.setPadding(0, dp(4), 0, 0);
+        dt.setMaxLines(3);
+        texts.addView(dt);
+        item.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        item.setOnLongClickListener(v -> {
+            onLongPress.run();
+            return true;
+        });
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, 0, 0, dp(8));
+        item.setLayoutParams(p);
+        return item;
+    }
+
+    private void shareCsv(List<ShotLog.Shot> shots, String title) {
+        if (shots.isEmpty()) {
+            Toast.makeText(this, "没有可导出的记录", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(android.content.Intent.EXTRA_SUBJECT, "Lightless 测光记录 · " + title);
+        send.putExtra(android.content.Intent.EXTRA_TEXT, ShotLog.csv(shots));
+        startActivity(android.content.Intent.createChooser(send, "导出" + title));
     }
 
     // =========================================================================================================
@@ -2265,6 +2694,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 }));
             }
             body.addView(scene, cardParams());
+
+            LinearLayout shots = card("测光记录");
+            shots.addView(valueRow("第 " + rollNo + " 卷", "已记 " + log().count(rollNo) + " 张 · 下一张第 " + nextFrame + " 张",
+                    "查看", v -> showLogPage()));
+            body.addView(shots, cardParams());
 
             LinearLayout home = card("桌面");
             home.addView(valueRow("桌面图标", "放一个图标到桌面", "添加", v -> pinToHome(true)));
