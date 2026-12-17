@@ -85,6 +85,11 @@ final class MeterEngine {
 
     /** Longest phone exposure used while metering, to keep the preview usable. */
     private static final double MAX_METER_SECONDS = 0.5;
+    /**
+     * Longest phone exposure while framing: longer ones smear the preview when hand-held. Past it the phone's
+     * ISO goes up; Measure switches to precise mode, which allows MAX_METER_SECONDS at base ISO again.
+     */
+    static final double LIVE_MAX_SECONDS = 1.0 / 15;
     /** Gain ceiling: beyond this most sensors only add digital gain and noise. */
     private static final int ISO_CAP = 6400;
     private static final long RAW_WATCHDOG_MS = 3000;
@@ -129,6 +134,10 @@ final class MeterEngine {
         double shadingGain = Double.NaN;
         /** The scene was too dark for base ISO, so phone gain was raised; its accuracy is unverified. */
         boolean gainRaised;
+        /** Taken in precise mode (long exposures at base ISO allowed). */
+        boolean precise;
+        /** The exposure time was held at the framing limit: precise mode would read at a lower gain. */
+        boolean timeCapped;
         /** Luminance correction applied for the light's colour, in stops (0 when off or unknown). */
         double colourStops;
         /** Red / green ratio of the measured area, black removed. */
@@ -397,6 +406,28 @@ final class MeterEngine {
     void setHistogramEnabled(boolean enabled) {
         histogramEnabled = enabled;
         if (!enabled) latestHistogram = null;
+    }
+
+    private volatile boolean precise;
+
+    /**
+     * Precise mode: allow exposures up to MAX_METER_SECONDS at base ISO (the preview smears), for a Measure in
+     * low light. Off, exposures stop at LIVE_MAX_SECONDS and the gain rises instead.
+     */
+    void setPrecise(boolean on) {
+        if (precise == on) return;
+        precise = on;
+        Handler h = handler;
+        if (h != null) {
+            h.post(() -> {
+                resetAverage();
+                applyRequest();
+            });
+        }
+    }
+
+    private double timeCap() {
+        return precise ? tMax : Math.min(tMax, LIVE_MAX_SECONDS);
     }
 
     void setFlickerHalfPeriod(double seconds) {
@@ -827,9 +858,10 @@ final class MeterEngine {
                 requestedH = ExposureMath.clamp(requestedH, minH, maxH);
                 // Raising the phone's ISO costs accuracy (its gain does not match the ISO it reports), so past
                 // the longest base-ISO exposure, accept up to two stops less signal before touching the gain.
-                double baseH = tMax * isoMin / 100.0;
+                double cap = timeCap();
+                double baseH = cap * isoMin / 100.0;
                 double h = requestedH <= baseH ? requestedH : Math.max(baseH, requestedH / 4);
-                ExposureMath.Setting s = ExposureMath.choose(h, isoMin, isoMax, tMin, tMax,
+                ExposureMath.Setting s = ExposureMath.choose(h, isoMin, isoMax, tMin, cap,
                         flickerHalfPeriod);
                 long exposureNs = Math.round(s.seconds * 1e9);
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
@@ -1513,6 +1545,8 @@ final class MeterEngine {
         reading.shadingGain = lastShadingCentre;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
+        reading.precise = precise;
+        reading.timeCapped = !precise && tMax > LIVE_MAX_SECONDS * 1.5 && meta.seconds >= LIVE_MAX_SECONDS * 0.85;
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;
@@ -1638,6 +1672,8 @@ final class MeterEngine {
         reading.shadingGain = lastShadingCentre;
         reading.histogram = latestHistogram;
         reading.gainRaised = meta.iso > isoMin * 1.15;
+        reading.precise = precise;
+        reading.timeCapped = !precise && tMax > LIVE_MAX_SECONDS * 1.5 && meta.seconds >= LIVE_MAX_SECONDS * 0.85;
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;

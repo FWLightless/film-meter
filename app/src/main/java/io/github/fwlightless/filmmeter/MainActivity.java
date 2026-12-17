@@ -131,6 +131,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean adviceShowingRaw;
     private final Runnable unfreeze = this::unfreeze;
     private static final long FREEZE_MS = 2500;
+    /** Waiting for a precise (long, base-ISO) reading after Measure in low light; the frame is frozen. */
+    private boolean preciseWaiting;
+    private long preciseSince;
+    private android.graphics.Bitmap pendingFrame;
+    private static final long PRECISE_WAIT_MS = 6000;
     private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
     private int highlightPlace = 1;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
@@ -501,6 +506,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         lockIcon = icon(IconView.LOCK_OPEN, v -> {
             live = !live;
             measurePending = false;
+            cancelPrecise();
             if (live) clearAdvice();
             save();
             refreshAll();
@@ -584,6 +590,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             scaleEv = EV_MIN + n / 3.0;
             measuredReading = null;
             measurePending = false;
+            cancelPrecise();
             clearAdvice();
             if (live) {
                 live = false;
@@ -903,6 +910,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         engineKey = null;
         lastReading = null;
         measurePending = false;
+        cancelPrecise();
+    }
+
+    /** Abandons a precise Measure in progress. */
+    private void cancelPrecise() {
+        if (!preciseWaiting && pendingFrame == null) return;
+        endPrecise();
+        pendingFrame = null;
+        if (!analyzing && frozenView != null) unfreeze();
+        if (measureTitle != null) refreshLockIcon();
     }
 
     @Override
@@ -1026,6 +1043,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (measurePending) {
             boolean waitedLong = android.os.SystemClock.uptimeMillis() - measurePendingSince > MEASURE_WAIT_MS;
             if ((reading.stable && !reading.saturated) || waitedLong) measure(waitedLong);
+        }
+        if (preciseWaiting) {
+            boolean waitedLong = android.os.SystemClock.uptimeMillis() - preciseSince > PRECISE_WAIT_MS;
+            if ((reading.precise && reading.stable && !reading.saturated) || waitedLong) {
+                preciseWaiting = false;
+                measure(true);
+            }
+            return;
         }
         if (analyzing) {
             refreshStatus();
@@ -1274,6 +1299,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void measure(boolean force) {
+        if (preciseWaiting) return;
+        if (!force && engine != null && lastReading != null && lastReading.timeCapped && startPrecise()) return;
         double ev = liveEv();
         if (!force && lastReading != null && (!lastReading.stable || lastReading.saturated)) {
             if (!measurePending) measurePendingSince = android.os.SystemClock.uptimeMillis();
@@ -1283,6 +1310,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }
         measurePending = false;
         if (Double.isNaN(ev)) {
+            cancelPrecise();
             refreshLockIcon();
             Toast.makeText(this, "还没有读数", Toast.LENGTH_SHORT).show();
             return;
@@ -1291,6 +1319,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (sceneOn && lastReading != null && lastReading.zoneEv != null && wholeFrame() && startAnalysis(lastReading)) {
             return;
         }
+        endPrecise();
+        if (pendingFrame != null) {
+            pendingFrame = null;
+            frozenView.postDelayed(unfreeze, 600);
+        }
         measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
         refreshLockIcon();
         scaleEv = ev;
@@ -1298,6 +1331,46 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         syncEvWheel();
         save();
         refreshReading();
+    }
+
+    /**
+     * Low light: freeze the frame now (sharp, at the short framing exposure) and switch the phone to long
+     * base-ISO exposures for the reading itself. False if the frame cannot be captured.
+     */
+    private boolean startPrecise() {
+        android.graphics.Bitmap full = grabPreview();
+        if (full == null || engine == null) return false;
+        pendingFrame = full;
+        showFrozen(full);
+        preciseWaiting = true;
+        preciseSince = android.os.SystemClock.uptimeMillis();
+        measurePending = false;
+        measureTitle.setText("精确测量…");
+        engine.setPrecise(true);
+        return true;
+    }
+
+    private void endPrecise() {
+        preciseWaiting = false;
+        if (engine != null) engine.setPrecise(false);
+    }
+
+    private android.graphics.Bitmap grabPreview() {
+        int tw = textureView.getWidth();
+        int th = textureView.getHeight();
+        if (tw <= 0 || th <= 0) return null;
+        try {
+            return textureView.getBitmap(Math.max(1, tw / 2), Math.max(1, th / 2));
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void showFrozen(android.graphics.Bitmap full) {
+        frozenView.removeCallbacks(unfreeze);
+        frozenView.setImageBitmap(full);
+        frozenView.setColorFilter(gainFilter(previewGain));
+        frozenView.setVisibility(View.VISIBLE);
     }
 
     // =========================================================================================================
@@ -1314,15 +1387,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     /** Freezes the frame and starts recognition; false if there is no picture to work on. */
     private boolean startAnalysis(MeterEngine.Reading reading) {
-        int tw = textureView.getWidth();
-        int th = textureView.getHeight();
-        if (tw <= 0 || th <= 0) return false;
-        android.graphics.Bitmap full;
-        try {
-            full = textureView.getBitmap(Math.max(1, tw / 2), Math.max(1, th / 2));
-        } catch (Throwable e) {
-            return false;
-        }
+        android.graphics.Bitmap full = pendingFrame != null ? pendingFrame : grabPreview();
+        pendingFrame = null;
+        endPrecise();
         if (full == null) return false;
         RectF fv = currentFormat().isNone() ? new RectF(0f, 0f, 1f, 1f) : frameView();
         int x = Math.round(fv.left * full.getWidth());
@@ -1336,10 +1403,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         paint.setColorFilter(gainFilter(previewGain));
         c.drawBitmap(full, new android.graphics.Rect(x, y, x + cw, y + ch), new android.graphics.Rect(0, 0, cw, ch), paint);
 
-        frozenView.setImageBitmap(full);
-        frozenView.setColorFilter(gainFilter(previewGain));
-        frozenView.setVisibility(View.VISIBLE);
-        frozenView.removeCallbacks(unfreeze);
+        showFrozen(full);
         analyzing = true;
         measureTitle.setText("识别中…");
         overlay.setAnalysis(null, 0, 0, null, null);
@@ -1439,7 +1503,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private void clearAdvice() {
         advice = null;
         adviceShowingRaw = false;
-        if (frozenView != null && !analyzing) unfreeze();
+        if (frozenView != null && !analyzing && pendingFrame == null) unfreeze();
     }
 
     private void syncEvWheel() {
