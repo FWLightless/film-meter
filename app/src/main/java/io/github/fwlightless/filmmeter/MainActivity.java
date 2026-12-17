@@ -114,6 +114,23 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean lumaMode = false;
     private boolean shadingMode = true;
     private boolean zoneDiag;
+    // Scene recognition on Measure
+    private boolean sceneOn = true;
+    private boolean skyOn = true;
+    private boolean classifyOn = true;
+    private boolean objectsOn = true;
+    private boolean facesOn = true;
+    private int sceneIntent;
+    private SceneAnalyzer analyzer;
+    private final java.util.concurrent.ExecutorService analysisThread =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private android.widget.ImageView frozenView;
+    private boolean analyzing;
+    private ExposureAdvisor.Advice advice;
+    private double adviceRawEv = Double.NaN;
+    private boolean adviceShowingRaw;
+    private final Runnable unfreeze = this::unfreeze;
+    private static final long FREEZE_MS = 2500;
     private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
     private int highlightPlace = 1;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
@@ -236,6 +253,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         lumaMode = prefs.getBoolean("lumaMode2", false);
         shadingMode = prefs.getBoolean("shadingMode", true);
         zoneDiag = prefs.getBoolean("zoneDiag", false);
+        sceneOn = prefs.getBoolean("sceneOn", true);
+        skyOn = prefs.getBoolean("skyOn", true);
+        classifyOn = prefs.getBoolean("classifyOn", true);
+        objectsOn = prefs.getBoolean("objectsOn", true);
+        facesOn = prefs.getBoolean("facesOn", true);
+        sceneIntent = clampInt(prefs.getInt("sceneIntent", 0), 0, 2);
         highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
@@ -300,6 +323,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("lumaMode2", lumaMode)
                 .putBoolean("shadingMode", shadingMode)
                 .putBoolean("zoneDiag", zoneDiag)
+                .putBoolean("sceneOn", sceneOn)
+                .putBoolean("skyOn", skyOn)
+                .putBoolean("classifyOn", classifyOn)
+                .putBoolean("objectsOn", objectsOn)
+                .putBoolean("facesOn", facesOn)
+                .putInt("sceneIntent", sceneIntent)
                 .putInt("highlightPlace", highlightPlace)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
@@ -436,6 +465,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         textureView.setSurfaceTextureListener(this);
         preview.addView(textureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        frozenView = new android.widget.ImageView(this);
+        frozenView.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        frozenView.setVisibility(View.GONE);
+        preview.addView(frozenView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         overlay = new SpotOverlay(this);
         overlay.setListener(this::onSpotTapped);
         preview.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -467,6 +501,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         lockIcon = icon(IconView.LOCK_OPEN, v -> {
             live = !live;
             measurePending = false;
+            if (live) clearAdvice();
             save();
             refreshAll();
             Toast.makeText(this, live ? "实时：刻度跟随读数" : "锁定：点 Measure 更新读数", Toast.LENGTH_SHORT).show();
@@ -501,6 +536,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         measureStatus.setLines(2);
         measureStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         measureStatus.setPadding(0, dp(3), 0, 0);
+        measureStatus.setOnClickListener(v -> {
+            if (advice != null && !live) toggleAdvice();
+            else measure();
+        });
         measureTexts.addView(measureTitle);
         measureTexts.addView(measureStatus);
         measure.addView(measureTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -545,6 +584,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             scaleEv = EV_MIN + n / 3.0;
             measuredReading = null;
             measurePending = false;
+            clearAdvice();
             if (live) {
                 live = false;
                 refreshLockIcon();
@@ -813,6 +853,16 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     @Override
+    protected void onDestroy() {
+        analysisThread.execute(() -> {
+            if (analyzer != null) analyzer.close();
+            analyzer = null;
+        });
+        analysisThread.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
     protected void onPause() {
         resumed = false;
         stopEngine();
@@ -895,7 +945,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             engine.setReference(reference);
             engine.setLuminanceMode(lumaMode);
             engine.setShadingMode(shadingMode);
-            engine.setZoneDiagnostics(zoneDiag);
+            engine.setZoneDiagnostics(zoneDiag || sceneOn);
             engine.setHighlightPlacement(HIGHLIGHT_PLACES[highlightPlace]);
             applyColourCalibration();
             double[][] lin = loadLinearity(key);
@@ -976,6 +1026,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (measurePending) {
             boolean waitedLong = android.os.SystemClock.uptimeMillis() - measurePendingSince > MEASURE_WAIT_MS;
             if ((reading.stable && !reading.saturated) || waitedLong) measure(waitedLong);
+        }
+        if (analyzing) {
+            refreshStatus();
+            return;
         }
         boolean first = Double.isNaN(scaleEv) && reading.stable;
         double next = reading.ev100 + fineSixths / 6.0;
@@ -1233,6 +1287,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             Toast.makeText(this, "还没有读数", Toast.LENGTH_SHORT).show();
             return;
         }
+        clearAdvice();
+        if (sceneOn && lastReading != null && lastReading.zoneEv != null && wholeFrame() && startAnalysis(lastReading)) {
+            return;
+        }
         measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
         refreshLockIcon();
         scaleEv = ev;
@@ -1240,6 +1298,148 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         syncEvWheel();
         save();
         refreshReading();
+    }
+
+    // =========================================================================================================
+    // Scene recognition on Measure: freeze the frame and its zone readings, recognise the scene on device, then
+    // suggest an exposure from the zones (the plain reading stays one tap away).
+
+    private ExposureAdvisor.FilmKind filmKind() {
+        Film f = currentFilm();
+        if (f == null) return ExposureAdvisor.FilmKind.NEGATIVE;
+        if (Film.SLIDE.equals(f.type)) return ExposureAdvisor.FilmKind.SLIDE;
+        if (Film.BW.equals(f.type)) return ExposureAdvisor.FilmKind.BW;
+        return ExposureAdvisor.FilmKind.NEGATIVE;
+    }
+
+    /** Freezes the frame and starts recognition; false if there is no picture to work on. */
+    private boolean startAnalysis(MeterEngine.Reading reading) {
+        int tw = textureView.getWidth();
+        int th = textureView.getHeight();
+        if (tw <= 0 || th <= 0) return false;
+        android.graphics.Bitmap full;
+        try {
+            full = textureView.getBitmap(Math.max(1, tw / 2), Math.max(1, th / 2));
+        } catch (Throwable e) {
+            return false;
+        }
+        if (full == null) return false;
+        RectF fv = currentFormat().isNone() ? new RectF(0f, 0f, 1f, 1f) : frameView();
+        int x = Math.round(fv.left * full.getWidth());
+        int y = Math.round(fv.top * full.getHeight());
+        int cw = Math.max(1, Math.min(full.getWidth() - x, Math.round(fv.width() * full.getWidth())));
+        int ch = Math.max(1, Math.min(full.getHeight() - y, Math.round(fv.height() * full.getHeight())));
+        // The preview is held dark for highlights; brighten the picture the models see like the screen does.
+        android.graphics.Bitmap crop = android.graphics.Bitmap.createBitmap(cw, ch, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(crop);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        paint.setColorFilter(gainFilter(previewGain));
+        c.drawBitmap(full, new android.graphics.Rect(x, y, x + cw, y + ch), new android.graphics.Rect(0, 0, cw, ch), paint);
+
+        frozenView.setImageBitmap(full);
+        frozenView.setColorFilter(gainFilter(previewGain));
+        frozenView.setVisibility(View.VISIBLE);
+        frozenView.removeCallbacks(unfreeze);
+        analyzing = true;
+        measureTitle.setText("识别中…");
+        overlay.setAnalysis(null, 0, 0, null, null);
+
+        final double[] zones = reading.zoneEv.clone();
+        final double rawEv = reading.ev100;
+        final ExposureAdvisor.FilmKind kind = filmKind();
+        final ExposureAdvisor.Intent intent = ExposureAdvisor.Intent.values()[sceneIntent];
+        final boolean sky = skyOn;
+        final boolean classify = classifyOn;
+        final boolean objects = objectsOn;
+        final boolean faces = facesOn;
+        analysisThread.execute(() -> {
+            SkyDetector.Result skyResult = null;
+            SceneAnalyzer.Result found;
+            try {
+                if (sky) {
+                    int sw = 120;
+                    int sh = Math.max(1, Math.round(sw * (float) crop.getHeight() / crop.getWidth()));
+                    android.graphics.Bitmap small = android.graphics.Bitmap.createScaledBitmap(crop, sw, sh, true);
+                    int[] px = new int[sw * sh];
+                    small.getPixels(px, 0, sw, 0, 0, sw, sh);
+                    skyResult = SkyDetector.detect(px, sw, sh, zones);
+                }
+                if (analyzer == null) analyzer = new SceneAnalyzer(this);
+                found = analyzer.analyze(crop, objects, faces, classify);
+            } catch (Throwable e) {
+                found = new SceneAnalyzer.Result();
+                found.errors.add("识别出错");
+            }
+            ExposureAdvisor.Advice a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
+                    found.subjects, found.tags, kind, intent);
+            final SkyDetector.Result skyFinal = skyResult;
+            final SceneAnalyzer.Result foundFinal = found;
+            runOnUiThread(() -> showAdvice(a, rawEv, skyFinal, foundFinal));
+        });
+        return true;
+    }
+
+    private static android.graphics.ColorMatrixColorFilter gainFilter(float g) {
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+        cm.setScale(g, g, g, 1);
+        return new android.graphics.ColorMatrixColorFilter(cm);
+    }
+
+    private void showAdvice(ExposureAdvisor.Advice a, double rawEv, SkyDetector.Result sky, SceneAnalyzer.Result found) {
+        analyzing = false;
+        if (isFinishing() || isDestroyed()) return;
+        if (Double.isNaN(a.ev)) {
+            // Nothing to suggest: fall back to the plain reading, as without recognition.
+            unfreeze();
+            live = false;
+            measuredReading = lastReading;
+            if (!Double.isNaN(rawEv)) scaleEv = rawEv + fineSixths / 6.0;
+            syncEvWheel();
+            refreshLockIcon();
+            save();
+            refreshReading();
+            return;
+        }
+        advice = a;
+        adviceRawEv = rawEv;
+        adviceShowingRaw = false;
+        live = false;
+        measuredReading = lastReading;
+        scaleEv = a.ev + fineSixths / 6.0;
+        syncEvWheel();
+        overlay.setAnalysis(sky != null ? sky.mask : null, sky != null ? sky.cols : 0, sky != null ? sky.rows : 0,
+                found.subjects, a.subject);
+        measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+        refreshLockIcon();
+        save();
+        refreshReading();
+        if (!found.errors.isEmpty()) {
+            Toast.makeText(this, TextUtils.join("，", found.errors), Toast.LENGTH_SHORT).show();
+        }
+        frozenView.postDelayed(unfreeze, FREEZE_MS);
+    }
+
+    private void unfreeze() {
+        frozenView.removeCallbacks(unfreeze);
+        frozenView.setVisibility(View.GONE);
+        frozenView.setImageBitmap(null);
+        overlay.setAnalysis(null, 0, 0, null, null);
+    }
+
+    /** Switches the scale between the suggestion and the plain reading. */
+    private void toggleAdvice() {
+        if (advice == null) return;
+        adviceShowingRaw = !adviceShowingRaw;
+        scaleEv = (adviceShowingRaw ? adviceRawEv : advice.ev) + fineSixths / 6.0;
+        syncEvWheel();
+        measureStatus.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+        refreshReading();
+    }
+
+    private void clearAdvice() {
+        advice = null;
+        adviceShowingRaw = false;
+        if (frozenView != null && !analyzing) unfreeze();
     }
 
     private void syncEvWheel() {
@@ -1318,6 +1518,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void refreshStatus() {
         List<String> lines = new ArrayList<>();
+        if (advice != null && !live) {
+            lines.add(adviceShowingRaw
+                    ? String.format(Locale.US, "原始读数 EV %.1f · 点此换回建议", adviceRawEv + fineSixths / 6.0)
+                    : advice.summary());
+        }
         String points = pointSummary(scaleEv, totalCompStops());
         if (points != null) lines.add(points);
         MeterEngine.Reading r = lastReading;
@@ -1796,7 +2001,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             meter.addView(switchRow("显示分区读数（诊断）", zoneDiag, on -> {
                 zoneDiag = on;
                 save();
-                if (engine != null) engine.setZoneDiagnostics(on);
+                if (engine != null) engine.setZoneDiagnostics(on || sceneOn);
                 if (!on) overlay.setZoneEv(null);
             }));
             meter.addView(divider());
@@ -1805,6 +2010,42 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 rebuild[0].run();
             }));
             body.addView(meter, cardParams());
+
+            LinearLayout scene = card("场景识别");
+            scene.addView(caption("按 Measure 时定格画面，在手机上识别天空、物体和场景，再按胶卷类型给出建议曝光。"
+                    + "点读数下方的说明可在建议和原始读数之间切换。只在平均、中央重点和矩阵模式下工作。"));
+            scene.addView(switchRow("Measure 时识别场景", sceneOn, on -> {
+                sceneOn = on;
+                save();
+                if (engine != null) engine.setZoneDiagnostics(zoneDiag || on);
+                if (!on) clearAdvice();
+                rebuild[0].run();
+            }));
+            if (sceneOn) {
+                scene.addView(switchRow("天空检测", skyOn, on -> {
+                    skyOn = on;
+                    save();
+                }));
+                scene.addView(switchRow("场景分类（雪地、海边）", classifyOn, on -> {
+                    classifyOn = on;
+                    save();
+                }));
+                scene.addView(switchRow("物体检测（街拍主体）", objectsOn, on -> {
+                    objectsOn = on;
+                    save();
+                }));
+                scene.addView(switchRow("人脸检测", facesOn, on -> {
+                    facesOn = on;
+                    save();
+                }));
+                scene.addView(divider());
+                scene.addView(caption("优先保住"));
+                scene.addView(segmented(new String[]{"自动", "高光", "暗部"}, sceneIntent, i -> {
+                    sceneIntent = i;
+                    save();
+                }));
+            }
+            body.addView(scene, cardParams());
 
             LinearLayout home = card("桌面");
             home.addView(valueRow("桌面图标", "放一个图标到桌面", "添加", v -> pinToHome(true)));

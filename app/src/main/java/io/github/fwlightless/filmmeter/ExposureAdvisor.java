@@ -1,0 +1,263 @@
+package io.github.fwlightless.filmmeter;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Turns the 5x5 zone readings plus what scene recognition found (sky, subjects, scene tags) into a suggested
+ * exposure for the film in use. The exposure always comes from the measured zones; recognition only decides
+ * which zones matter and what must be kept.
+ */
+final class ExposureAdvisor {
+    private ExposureAdvisor() {
+    }
+
+    enum Intent { AUTO, HIGHLIGHTS, SHADOWS }
+
+    enum FilmKind { SLIDE, NEGATIVE, BW }
+
+    static final class Subject {
+        /** Left, top, right, bottom in 0..1 of the frame. */
+        final double[] box;
+        final String label;
+        final double score;
+        final boolean face;
+
+        Subject(double[] box, String label, double score, boolean face) {
+            this.box = box;
+            this.label = label;
+            this.score = score;
+            this.face = face;
+        }
+
+        double area() {
+            return Math.max(0, box[2] - box[0]) * Math.max(0, box[3] - box[1]);
+        }
+    }
+
+    static final class Advice {
+        /** Suggested EV100 (fine offset not applied). */
+        double ev;
+        /** The plain matrix EV100 of the same zones. */
+        double matrixEv;
+        String scene;
+        String basis;
+        /** Brightest zones and darkest (non-sky) zones relative to the suggestion, in stops. */
+        double highlightStops;
+        double shadowStops;
+        boolean clipsHighlights;
+        boolean blocksShadows;
+        Subject subject;
+
+        boolean changed() {
+            return Math.abs(ev - matrixEv) >= 1.0 / 6;
+        }
+
+        /** One line for the screen. */
+        String summary() {
+            StringBuilder sb = new StringBuilder(scene);
+            double d = matrixEv - ev; // more exposure = positive compensation
+            if (Math.abs(d) >= 1.0 / 6) sb.append(" · 建议 ").append(thirds(d));
+            else sb.append(" · 与矩阵一致");
+            sb.append(String.format(Locale.US, " · 高光 %+.1f 暗部 %+.1f", highlightStops, shadowStops));
+            if (clipsHighlights) sb.append(" · 高光会过曝");
+            if (blocksShadows) sb.append(" · 暗部会死黑");
+            return sb.toString();
+        }
+    }
+
+    /** Highest stops above mid-grey that still hold detail, and lowest below. */
+    static double headroom(FilmKind kind) {
+        return kind == FilmKind.SLIDE ? 2.3 : kind == FilmKind.BW ? 3.5 : 4.5;
+    }
+
+    static double footroom(FilmKind kind) {
+        return kind == FilmKind.SLIDE ? 2.5 : kind == FilmKind.BW ? 2.5 : 2.0;
+    }
+
+    /**
+     * @param zoneEv  EV100 of the 5x5 zones, row-major (NaN where unknown)
+     * @param skyFrac share of each zone that is sky, or null
+     * @param tags    scene tags from classification ("snow", "beach")
+     */
+    static Advice advise(double[] zoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
+                         FilmKind kind, Intent intent) {
+        Advice a = new Advice();
+        a.matrixEv = matrixEv(zoneEv, null);
+        if (Double.isNaN(a.matrixEv)) {
+            a.ev = Double.NaN;
+            a.scene = "没有读数";
+            a.basis = "";
+            return a;
+        }
+        double m0 = a.matrixEv;
+        double skyShare = 0;
+        if (skyFrac != null) for (double s : skyFrac) skyShare += s / 25;
+        boolean hasSky = skyShare >= 0.08;
+        double landEv = hasSky ? matrixEv(zoneEv, skyFrac) : m0;
+        if (Double.isNaN(landEv)) landEv = m0;
+        double skyEv = hasSky ? weightedLogMean(zoneEv, skyFrac) : Double.NaN;
+
+        List<Double> all = new ArrayList<>();
+        List<Double> land = new ArrayList<>();
+        for (int i = 0; i < zoneEv.length; i++) {
+            if (Double.isNaN(zoneEv[i])) continue;
+            all.add(zoneEv[i]);
+            if (skyFrac == null || skyFrac[i] < 0.5) land.add(zoneEv[i]);
+        }
+        if (land.size() < 3) land = all;
+        double hi = percentile(all, 0.9);
+        double lo = percentile(land, 0.1);
+        double head = headroom(kind);
+        double foot = footroom(kind);
+
+        Subject subject = pickSubject(subjects);
+        double e;
+        if (subject != null && subject.face) {
+            // Skin sits about two thirds of a stop above mid-grey.
+            e = zoneMean(zoneEv, subject.box) - 2.0 / 3;
+            a.scene = "人像";
+            a.basis = "按人脸测光";
+        } else if (subject != null) {
+            double s = zoneMean(zoneEv, subject.box);
+            // An object is not necessarily mid-grey: meet the scene half way.
+            e = (s + landEv) / 2;
+            a.scene = subject.label;
+            a.basis = "偏向主体测光";
+        } else if (tags.contains("snow") && m0 >= 11.5) {
+            e = m0 - (kind == FilmKind.SLIDE ? 1.0 : 1.3);
+            a.scene = "雪地";
+            a.basis = "雪是白的，按中灰测会发灰";
+        } else if (tags.contains("beach") && m0 >= 11.5) {
+            e = m0 - 2.0 / 3;
+            a.scene = "海边 / 沙滩";
+            a.basis = "亮沙和水面会让测光偏暗";
+        } else if (hasSky && skyEv - landEv >= 1.5) {
+            a.scene = skyEv - landEv >= 3 ? "逆光 · 天空很亮" : "天空较亮";
+            if (kind == FilmKind.SLIDE) {
+                e = (landEv + m0) / 2;
+                a.basis = "地面和天空折中";
+            } else {
+                e = landEv;
+                a.basis = "按地面测光，天空交给扫描";
+            }
+        } else if (m0 < 5) {
+            e = m0;
+            a.scene = "弱光";
+            a.basis = "按矩阵";
+        } else {
+            e = m0;
+            a.scene = hasSky ? "风景" : "普通场景";
+            a.basis = "按矩阵";
+        }
+
+        switch (intent) {
+            case HIGHLIGHTS:
+                e = Math.max(e, hi - head);
+                a.basis = "保高光";
+                break;
+            case SHADOWS:
+                e = Math.min(e, lo + foot);
+                a.basis = "保暗部";
+                break;
+            default:
+                if (kind == FilmKind.SLIDE) {
+                    // Reversal film: blown highlights are clear film and cannot be saved.
+                    if (hi - e > head) e = hi - head;
+                } else {
+                    // Negative: thin shadows are the risk; highlights have room.
+                    if (lo - e < -foot) e = lo + foot;
+                    if (hi - e > head) e = hi - head;
+                }
+        }
+        e = ExposureMath.clamp(e, m0 - 4, m0 + 4);
+        a.ev = e;
+        a.subject = subject;
+        a.highlightStops = hi - e;
+        a.shadowStops = lo - e;
+        a.clipsHighlights = a.highlightStops > head + 0.3;
+        a.blocksShadows = a.shadowStops < -(foot + 0.3);
+        return a;
+    }
+
+    /** The largest, most confident subject near the middle; null if none is big enough to matter. */
+    static Subject pickSubject(List<Subject> subjects) {
+        Subject best = null;
+        double bestScore = 0;
+        for (Subject s : subjects) {
+            double minArea = s.face ? 0.004 : 0.02;
+            if (s.area() < minArea) continue;
+            double cx = (s.box[0] + s.box[2]) / 2 - 0.5;
+            double cy = (s.box[1] + s.box[3]) / 2 - 0.5;
+            double centrality = 1 - Math.min(0.7, Math.sqrt(cx * cx + cy * cy));
+            double score = Math.sqrt(s.area()) * s.score * centrality * (s.face ? 2 : 1);
+            if (score > bestScore) {
+                bestScore = score;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    /** Matrix EV of the zones, with sky zones left out in proportion to [skyFrac] (null: all zones). */
+    static double matrixEv(double[] zoneEv, double[] skyFrac) {
+        double[] z = new double[zoneEv.length];
+        int valid = 0;
+        for (int i = 0; i < z.length; i++) {
+            boolean sky = skyFrac != null && skyFrac[i] >= 0.5;
+            z[i] = Double.isNaN(zoneEv[i]) || sky ? Double.NaN : Math.pow(2, zoneEv[i]);
+            if (!Double.isNaN(z[i])) valid++;
+        }
+        if (valid == 0) return Double.NaN;
+        return ExposureMath.log2(ExposureMath.matrixSignal(z));
+    }
+
+    private static double weightedLogMean(double[] ev, double[] w) {
+        double s = 0;
+        double ws = 0;
+        for (int i = 0; i < ev.length; i++) {
+            if (Double.isNaN(ev[i]) || w[i] <= 0) continue;
+            s += ev[i] * w[i];
+            ws += w[i];
+        }
+        return ws > 0 ? s / ws : Double.NaN;
+    }
+
+    /** Mean EV (in stops) of the zones a box covers, weighted by how much of each zone it covers. */
+    static double zoneMean(double[] zoneEv, double[] box) {
+        double s = 0;
+        double ws = 0;
+        for (int i = 0; i < 25; i++) {
+            if (Double.isNaN(zoneEv[i])) continue;
+            double zl = (i % 5) / 5.0;
+            double zt = (i / 5) / 5.0;
+            double ox = Math.max(0, Math.min(zl + 0.2, box[2]) - Math.max(zl, box[0]));
+            double oy = Math.max(0, Math.min(zt + 0.2, box[3]) - Math.max(zt, box[1]));
+            double w = ox * oy;
+            s += w * zoneEv[i];
+            ws += w;
+        }
+        return ws > 0 ? s / ws : Double.NaN;
+    }
+
+    private static double percentile(List<Double> v, double p) {
+        if (v.isEmpty()) return Double.NaN;
+        List<Double> s = new ArrayList<>(v);
+        java.util.Collections.sort(s);
+        int k = (int) Math.round(p * (s.size() - 1));
+        return s.get(Math.max(0, Math.min(s.size() - 1, k)));
+    }
+
+    /** Compensation in thirds, e.g. "+1⅔". */
+    static String thirds(double stops) {
+        int t = (int) Math.round(stops * 3);
+        String sign = t > 0 ? "+" : t < 0 ? "−" : "±";
+        t = Math.abs(t);
+        int whole = t / 3;
+        int rest = t % 3;
+        String frac = rest == 1 ? "⅓" : rest == 2 ? "⅔" : "";
+        if (whole == 0 && rest == 0) return "±0";
+        return sign + (whole > 0 ? String.valueOf(whole) : "") + frac;
+    }
+}

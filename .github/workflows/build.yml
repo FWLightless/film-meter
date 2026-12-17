@@ -21,6 +21,15 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Download on-device models
+        run: |
+          mkdir -p app/src/main/assets
+          base=https://storage.googleapis.com/mediapipe-models
+          curl -fsSL -o app/src/main/assets/efficientdet_lite0.tflite $base/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
+          curl -fsSL -o app/src/main/assets/blaze_face_short_range.tflite $base/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite
+          curl -fsSL -o app/src/main/assets/efficientnet_lite0.tflite $base/image_classifier/efficientnet_lite0/int8/1/efficientnet_lite0.tflite
+          ls -la app/src/main/assets
+
       - name: Test and build
         run: |
           chmod +x gradlew

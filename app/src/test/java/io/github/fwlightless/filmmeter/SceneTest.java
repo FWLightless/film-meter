@@ -1,0 +1,136 @@
+package io.github.fwlightless.filmmeter;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import org.junit.Test;
+
+public class SceneTest {
+    /** Sunset over a field, zone readings from the app (2026-12-10). */
+    private static final double[] SUNSET = {16.0, 16.4, 17.7, 17.3, 16.5, 15.1, 16.1, 17.1, 16.1, 15.5,
+            11.3, 12.1, 13.0, 12.7, 12.0, 11.1, 11.8, 12.4, 12.0, 11.5, 10.7, 11.3, 11.6, 11.2, 10.7};
+
+    private static double[] skyTopRows(int rows) {
+        double[] s = new double[25];
+        for (int i = 0; i < rows * 5; i++) s[i] = 1;
+        return s;
+    }
+
+    @Test
+    public void sunsetOnNegativeKeepsTheField() {
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(SUNSET, skyTopRows(2), new ArrayList<>(),
+                Collections.emptyList(), ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        // The matrix reads about 14.5; for negative film the field must not sink more than 2 stops.
+        assertTrue("suggested " + a.ev, a.ev < a.matrixEv - 1);
+        assertTrue("shadows " + a.shadowStops, a.shadowStops >= -2.05);
+        assertTrue(a.scene.contains("逆光"));
+    }
+
+    @Test
+    public void sunsetOnSlideProtectsTheSky() {
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(SUNSET, skyTopRows(2), new ArrayList<>(),
+                Collections.emptyList(), ExposureAdvisor.FilmKind.SLIDE, ExposureAdvisor.Intent.AUTO);
+        assertTrue("highlights " + a.highlightStops, a.highlightStops <= 2.35);
+    }
+
+    @Test
+    public void evenSceneIsLeftAlone() {
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 10);
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.SLIDE, ExposureAdvisor.Intent.AUTO);
+        assertEquals(10, a.ev, 0.01);
+        assertFalse(a.changed());
+    }
+
+    @Test
+    public void snowGetsMoreExposure() {
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 14);
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(),
+                Collections.singletonList("snow"), ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        assertEquals(14 - 1.3, a.ev, 0.01);
+    }
+
+    @Test
+    public void faceIsPlacedAboveMidGrey() {
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 12);
+        z[12] = 9; // a face in shade in the middle
+        List<ExposureAdvisor.Subject> s = new ArrayList<>();
+        s.add(new ExposureAdvisor.Subject(new double[]{0.42, 0.42, 0.58, 0.58}, "face", 0.9, true));
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, s, Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        assertEquals(9 - 2.0 / 3, a.ev, 0.15);
+    }
+
+    @Test
+    public void tinySubjectsAreIgnored() {
+        List<ExposureAdvisor.Subject> s = new ArrayList<>();
+        s.add(new ExposureAdvisor.Subject(new double[]{0.5, 0.5, 0.55, 0.55}, "car", 0.9, false));
+        assertNull(ExposureAdvisor.pickSubject(s));
+    }
+
+    @Test
+    public void thirdsText() {
+        assertEquals("+1⅔", ExposureAdvisor.thirds(5.0 / 3));
+        assertEquals("−⅓", ExposureAdvisor.thirds(-1.0 / 3));
+        assertEquals("+2", ExposureAdvisor.thirds(2));
+    }
+
+    // ---- Sky detection on synthetic pictures
+
+    private static int[] picture(int w, int h, boolean skyAbove) {
+        int[] p = new int[w * h];
+        java.util.Random rnd = new java.util.Random(1);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (skyAbove && y < h * 2 / 5) {
+                    int b = 230 - y / 4;
+                    p[y * w + x] = 0xFF000000 | (150 << 16) | (190 << 8) | b; // smooth blue
+                } else {
+                    int v = 60 + rnd.nextInt(70); // textured ground
+                    p[y * w + x] = 0xFF000000 | (v << 16) | ((v - 10) << 8) | (v - 30);
+                }
+            }
+        }
+        return p;
+    }
+
+    @Test
+    public void findsSkyAboveTexturedGround() {
+        int w = 120;
+        int h = 80;
+        double[] ev = new double[25];
+        for (int i = 0; i < 25; i++) ev[i] = i < 10 ? 14 : 11;
+        SkyDetector.Result r = SkyDetector.detect(picture(w, h, true), w, h, ev);
+        assertTrue("top zone " + r.zoneFraction[2], r.zoneFraction[2] > 0.8);
+        assertTrue("bottom zone " + r.zoneFraction[22], r.zoneFraction[22] < 0.05);
+        assertTrue("share " + r.share, r.share > 0.3 && r.share < 0.5);
+    }
+
+    @Test
+    public void smoothWallIsNotSkyWhenTheReadingDisagrees() {
+        int w = 120;
+        int h = 80;
+        int[] p = picture(w, h, true);
+        double[] ev = new double[25];
+        java.util.Arrays.fill(ev, 9); // as bright as the rest: a wall, not the sky
+        SkyDetector.Result r = SkyDetector.detect(p, w, h, ev);
+        assertEquals(0, r.share, 1e-9);
+    }
+
+    @Test
+    public void noSkyInTexturedPicture() {
+        int w = 120;
+        int h = 80;
+        SkyDetector.Result r = SkyDetector.detect(picture(w, h, false), w, h, null);
+        assertTrue("share " + r.share, r.share < 0.05);
+    }
+}

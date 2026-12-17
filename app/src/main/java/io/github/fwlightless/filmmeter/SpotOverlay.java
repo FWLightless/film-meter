@@ -38,6 +38,14 @@ final class SpotOverlay extends View {
     private float pointRadius = 0.05f;
     private Listener listener;
     private double[] zoneEv;
+    private boolean[] skyMask;
+    private int skyCols;
+    private int skyRows;
+    private java.util.List<ExposureAdvisor.Subject> subjects;
+    private ExposureAdvisor.Subject chosen;
+    private final Paint skyFill = new Paint();
+    private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint boxChosen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint zoneText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint zoneShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -66,6 +74,13 @@ final class SpotOverlay extends View {
         labelShadow.setStyle(Paint.Style.STROKE);
         labelShadow.setStrokeWidth(4 * density);
         labelShadow.setColor(Color.argb(180, 0, 0, 0));
+        skyFill.setColor(Color.argb(70, 80, 160, 255));
+        boxPaint.setStyle(Paint.Style.STROKE);
+        boxPaint.setStrokeWidth(1.5f * density);
+        boxPaint.setColor(Color.argb(200, 255, 255, 255));
+        boxChosen.setStyle(Paint.Style.STROKE);
+        boxChosen.setStrokeWidth(2.5f * density);
+        boxChosen.setColor(Color.rgb(255, 196, 0));
         zoneText.setTextSize(11 * density);
         zoneText.setColor(Color.WHITE);
         zoneText.setTextAlign(Paint.Align.CENTER);
@@ -73,6 +88,47 @@ final class SpotOverlay extends View {
         zoneShadow.setStyle(Paint.Style.STROKE);
         zoneShadow.setStrokeWidth(3 * density);
         zoneShadow.setColor(Color.argb(200, 0, 0, 0));
+    }
+
+    /**
+     * Scene recognition result to show over the frame: sky cells (cols x rows over the frame) and detected
+     * subjects (boxes in 0..1 of the frame), the one metering followed marked. Null to clear.
+     */
+    void setAnalysis(boolean[] sky, int cols, int rows, java.util.List<ExposureAdvisor.Subject> found,
+                     ExposureAdvisor.Subject used) {
+        skyMask = sky;
+        skyCols = cols;
+        skyRows = rows;
+        subjects = found;
+        chosen = used;
+        invalidate();
+    }
+
+    private void drawAnalysis(Canvas canvas, RectF f) {
+        label.setColor(Color.WHITE);
+        if (skyMask != null && skyCols > 0 && skyRows > 0) {
+            float cw = f.width() / skyCols;
+            float ch = f.height() / skyRows;
+            for (int i = 0; i < skyMask.length; i++) {
+                if (!skyMask[i]) continue;
+                float x = f.left + (i % skyCols) * cw;
+                float y = f.top + (i / skyCols) * ch;
+                canvas.drawRect(x, y, x + cw + 0.5f, y + ch + 0.5f, skyFill);
+            }
+        }
+        if (subjects != null) {
+            for (ExposureAdvisor.Subject s : subjects) {
+                RectF b = new RectF((float) (f.left + s.box[0] * f.width()), (float) (f.top + s.box[1] * f.height()),
+                        (float) (f.left + s.box[2] * f.width()), (float) (f.top + s.box[3] * f.height()));
+                Paint p = s == chosen ? boxChosen : boxPaint;
+                canvas.drawRect(b, shadow);
+                canvas.drawRect(b, p);
+                String text = s.label;
+                float ty = b.top - 6 > f.top + label.getTextSize() ? b.top - 6 : b.top + label.getTextSize() + 4;
+                canvas.drawText(text, b.left + 4, ty, labelShadow);
+                canvas.drawText(text, b.left + 4, ty, label);
+            }
+        }
     }
 
     /** Diagnostics: EV100 of each cell of a 5x5 grid over the frame (row-major), or null to hide. */
@@ -165,6 +221,7 @@ final class SpotOverlay extends View {
             }
             return;
         }
+        drawAnalysis(canvas, f);
         if (zoneEv != null && (mode == MeterEngine.METER_MATRIX || mode == MeterEngine.METER_AVERAGE
                 || mode == MeterEngine.METER_CENTER)) {
             drawZoneEv(canvas, f);
