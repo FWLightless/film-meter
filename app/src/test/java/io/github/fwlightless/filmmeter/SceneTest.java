@@ -91,6 +91,16 @@ public class SceneTest {
     }
 
     @Test
+    public void streetFurnitureIsNeverTheSubject() {
+        List<ExposureAdvisor.Subject> s = new ArrayList<>();
+        s.add(new ExposureAdvisor.Subject(new double[]{0.4, 0.3, 0.6, 0.9}, "停车计费器", 0.9, false, false));
+        assertNull(ExposureAdvisor.pickSubject(s));
+        assertFalse(SceneAnalyzer.canBeSubject("parking meter"));
+        assertTrue(SceneAnalyzer.canBeSubject("person"));
+        assertEquals("停车计费器", SceneAnalyzer.chinese("parking meter"));
+    }
+
+    @Test
     public void cityWithAStripOfLakeIsNotABeach() {
         // Toronto from above with Lake Ontario along one side, zone readings from the app (2026-12-17).
         double[] z = {12.1, 12.3, 11.9, 13.0, 14.0, 12.0, 12.0, 12.2, 12.6, 14.0, 11.2, 11.9, 12.4, 12.7, 13.9,

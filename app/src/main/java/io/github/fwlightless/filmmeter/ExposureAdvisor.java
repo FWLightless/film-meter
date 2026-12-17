@@ -23,12 +23,19 @@ final class ExposureAdvisor {
         final String label;
         final double score;
         final boolean face;
+        /** Whether it may be the subject the exposure is for (street furniture is shown but never chosen). */
+        final boolean eligible;
 
         Subject(double[] box, String label, double score, boolean face) {
+            this(box, label, score, face, true);
+        }
+
+        Subject(double[] box, String label, double score, boolean face, boolean eligible) {
             this.box = box;
             this.label = label;
             this.score = score;
             this.face = face;
+            this.eligible = eligible;
         }
 
         double area() {
@@ -266,6 +273,7 @@ final class ExposureAdvisor {
         Subject best = null;
         double bestScore = 0;
         for (Subject s : subjects) {
+            if (!s.eligible) continue;
             double minArea = s.face ? 0.004 : 0.02;
             if (s.area() < minArea) continue;
             double cx = (s.box[0] + s.box[2]) / 2 - 0.5;
