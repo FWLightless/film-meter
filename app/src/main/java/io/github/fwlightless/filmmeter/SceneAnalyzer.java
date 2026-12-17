@@ -105,7 +105,7 @@ final class SceneAnalyzer implements AutoCloseable {
                             .setBaseOptions(BaseOptions.builder().setModelAssetPath(OBJECT_MODEL).build())
                             .setRunningMode(RunningMode.IMAGE)
                             .setMaxResults(8)
-                            .setScoreThreshold(0.4f)
+                            .setScoreThreshold(0.45f)
                             .build());
                 }
                 ObjectDetectorResult or = objects.detect(image);
@@ -113,7 +113,8 @@ final class SceneAnalyzer implements AutoCloseable {
                     if (d.categories().isEmpty()) continue;
                     Category c = d.categories().get(0);
                     r.subjects.add(new ExposureAdvisor.Subject(box(d.boundingBox(), w, h),
-                            chinese(c.categoryName()), c.score(), false, canBeSubject(c.categoryName())));
+                            chinese(c.categoryName()), c.score(), false,
+                            canBeSubject(c.categoryName()) && c.score() >= SUBJECT_SCORE));
                 }
             } catch (Throwable e) {
                 objectsFailed = true;
@@ -227,23 +228,39 @@ final class SceneAnalyzer implements AutoCloseable {
     }
 
     /**
-     * Street furniture is shown but never chosen as the subject to expose for: a parking meter or a fire hydrant
-     * in the corner is not what the picture is about.
+     * Only people, animals and vehicles can be the subject the exposure is for. Furniture, street furniture
+     * and household things are still boxed, but the small detector mistakes a chair for a bed or a curtain for
+     * a person often enough that they must not move the exposure.
      */
     static boolean canBeSubject(String coco) {
         switch (coco) {
-            case "traffic light":
-            case "fire hydrant":
-            case "stop sign":
-            case "parking meter":
-            case "bench":
-            case "potted plant":
-            case "clock":
-                return false;
-            default:
+            case "person":
+            case "bicycle":
+            case "car":
+            case "motorcycle":
+            case "airplane":
+            case "bus":
+            case "train":
+            case "truck":
+            case "boat":
+            case "bird":
+            case "cat":
+            case "dog":
+            case "horse":
+            case "sheep":
+            case "cow":
+            case "elephant":
+            case "bear":
+            case "zebra":
+            case "giraffe":
                 return true;
+            default:
+                return false;
         }
     }
+
+    /** Confidence an object needs before it may be the subject (weaker finds are only boxed). */
+    static final float SUBJECT_SCORE = 0.6f;
 
     static String chinese(String coco) {
         String n = NAMES.get(coco);

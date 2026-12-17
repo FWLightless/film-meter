@@ -144,6 +144,8 @@ public class SceneTest {
         assertNull(ExposureAdvisor.pickSubject(s));
         assertFalse(SceneAnalyzer.canBeSubject("parking meter"));
         assertTrue(SceneAnalyzer.canBeSubject("person"));
+        assertFalse(SceneAnalyzer.canBeSubject("bed"));
+        assertFalse(SceneAnalyzer.canBeSubject("chair"));
         assertEquals("停车计费器", SceneAnalyzer.chinese("parking meter"));
     }
 
