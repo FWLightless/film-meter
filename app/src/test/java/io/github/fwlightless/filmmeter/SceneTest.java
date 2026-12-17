@@ -103,6 +103,29 @@ public class SceneTest {
     }
 
     @Test
+    public void smallFaceIsMeteredFromTheFineCells() {
+        // A 15 x 20 grid: dark wall at EV 4, a face of EV 6 in one cell, a bright laptop of EV 8 beside it.
+        int cols = 15, rows = 20;
+        double[] ev = new double[cols * rows];
+        float[] fx = new float[ev.length];
+        float[] fy = new float[ev.length];
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                int i = r * cols + c;
+                fx[i] = (c + 0.5f) / cols;
+                fy[i] = (r + 0.5f) / rows;
+                ev[i] = 4;
+            }
+        }
+        ev[9 * cols + 8] = 6;   // face
+        ev[10 * cols + 8] = 8;  // laptop just below
+        ev[10 * cols + 9] = 8;
+        double[] face = {8.1 / cols, 9.1 / rows, 8.9 / cols, 9.9 / rows};
+        assertEquals(6, ExposureAdvisor.fineMean(ev, fx, fy, face), 1e-9);
+        assertTrue(Double.isNaN(ExposureAdvisor.fineMean(null, fx, fy, face)));
+    }
+
+    @Test
     public void facesFoundTwiceAreKeptOnce() {
         List<ExposureAdvisor.Subject> found = new ArrayList<>();
         SceneAnalyzer.mergeFace(found, new ExposureAdvisor.Subject(new double[]{0.70, 0.40, 0.80, 0.47}, "人脸", 0.7, true));

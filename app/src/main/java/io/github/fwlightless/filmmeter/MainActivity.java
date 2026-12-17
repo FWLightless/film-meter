@@ -1480,6 +1480,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         overlay.setAnalysis(null, 0, 0, null, null);
 
         final double[] zones = reading.zoneEv.clone();
+        final double[] fineEv = reading.fineEv;
+        final float[] fineX = reading.fineX;
+        final float[] fineY = reading.fineY;
         lastAnalysedZones = zones;
         final double rawEv = reading.ev100;
         final ExposureAdvisor.FilmKind kind = filmKind();
@@ -1506,6 +1509,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 }
                 if (analyzer == null) analyzer = new SceneAnalyzer(this);
                 found = analyzer.analyze(crop, objects, faces, classify);
+                for (ExposureAdvisor.Subject subject : found.subjects) {
+                    subject.ev = ExposureAdvisor.fineMean(fineEv, fineX, fineY, subject.box);
+                }
             } catch (Throwable e) {
                 found = new SceneAnalyzer.Result();
                 found.errors.add("识别出错");

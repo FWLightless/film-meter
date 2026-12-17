@@ -25,6 +25,8 @@ final class ExposureAdvisor {
         final boolean face;
         /** Whether it may be the subject the exposure is for (street furniture is shown but never chosen). */
         final boolean eligible;
+        /** EV100 of the subject itself from the fine metering cells, or NaN to use the zones it covers. */
+        double ev = Double.NaN;
 
         Subject(double[] box, String label, double score, boolean face) {
             this(box, label, score, face, true);
@@ -165,11 +167,11 @@ final class ExposureAdvisor {
         double e;
         if (subject != null && subject.face) {
             // Skin sits about two thirds of a stop above mid-grey.
-            e = zoneMean(zoneEv, subject.box) - 2.0 / 3;
+            e = subjectEv(zoneEv, subject) - 2.0 / 3;
             a.scene = "人像";
             a.basis = "按人脸测光";
         } else if (subject != null) {
-            double s = zoneMean(zoneEv, subject.box);
+            double s = subjectEv(zoneEv, subject);
             // An object is not necessarily mid-grey: meet the scene half way.
             e = (s + landEv) / 2;
             a.scene = subject.label;
@@ -312,6 +314,34 @@ final class ExposureAdvisor {
             ws += w[i];
         }
         return ws > 0 ? s / ws : Double.NaN;
+    }
+
+    private static double subjectEv(double[] zoneEv, Subject s) {
+        return Double.isNaN(s.ev) ? zoneMean(zoneEv, s.box) : s.ev;
+    }
+
+    /**
+     * Mean EV (in stops) of the fine metering cells whose centres fall in [box] (0..1 of the frame); NaN if
+     * none do. A face a few metres away covers a cell or two of these but a sliver of a 5x5 zone, where the
+     * wall and a bright laptop screen beside it would swamp it.
+     */
+    static double fineMean(double[] fineEv, float[] fx, float[] fy, double[] box) {
+        if (fineEv == null || fx == null || fy == null) return Double.NaN;
+        // Grow tiny boxes to at least one cell across so a small face still catches the nearest cell.
+        double cw = 1.0 / Math.sqrt(fineEv.length * 0.75);
+        double cx = (box[0] + box[2]) / 2;
+        double cy = (box[1] + box[3]) / 2;
+        double hw = Math.max((box[2] - box[0]) / 2, cw * 0.6);
+        double hh = Math.max((box[3] - box[1]) / 2, cw * 0.6);
+        double sum = 0;
+        int n = 0;
+        for (int i = 0; i < fineEv.length && i < fx.length && i < fy.length; i++) {
+            if (Double.isNaN(fineEv[i])) continue;
+            if (Math.abs(fx[i] - cx) > hw || Math.abs(fy[i] - cy) > hh) continue;
+            sum += fineEv[i];
+            n++;
+        }
+        return n > 0 ? sum / n : Double.NaN;
     }
 
     /** Mean EV (in stops) of the zones a box covers, weighted by how much of each zone it covers. */

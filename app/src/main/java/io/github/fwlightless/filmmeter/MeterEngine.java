@@ -116,6 +116,13 @@ final class MeterEngine {
          */
         double[] zoneEv;
         /**
+         * The fine metering cells behind zoneEv: EV100 of each and its centre in 0..1 of the frame (display
+         * orientation), for metering a small subject; null when zoneEv is.
+         */
+        double[] fineEv;
+        float[] fineX;
+        float[] fineY;
+        /**
          * Stops by which the phone exposure sits under mid-grey on purpose (to keep highlights linear, or at the
          * longest exposure in the dark), for brightening the preview; 0 when it does not.
          */
@@ -1566,8 +1573,18 @@ final class MeterEngine {
                 reading.zoneEv[i] = diagZones[i] > 0 ? ExposureMath.sceneEv100(aperture, meta.seconds, effectiveIso,
                         diagZones[i], reference) : Double.NaN;
             }
+            if (diagFine != null) {
+                reading.fineEv = new double[diagFine.length];
+                for (int i = 0; i < diagFine.length; i++) {
+                    reading.fineEv[i] = diagFine[i] > 0 ? ExposureMath.sceneEv100(aperture, meta.seconds,
+                            effectiveIso, diagFine[i], reference) : Double.NaN;
+                }
+                reading.fineX = diagFineX;
+                reading.fineY = diagFineY;
+            }
         }
         diagZones = null;
+        diagFine = null;
         reading.signal = signal;
         reading.reference = ref;
         reading.phoneSeconds = meta.reportedSeconds;
@@ -1761,26 +1778,41 @@ final class MeterEngine {
     }
 
     private double[] diagZones;
+    private double[] diagFine;
+    private float[] diagFineX;
+    private float[] diagFineY;
 
     /** Mean signal of the fine zones falling in each cell of a 5x5 grid over the frame, in display orientation. */
     private double[] displayGrid(double[] zones, FrameStat stat) {
         RectF fr = frameRegion;
         double[] sum = new double[25];
         int[] count = new int[25];
+        double[] fine = new double[zones.length];
+        float[] fx = new float[zones.length];
+        float[] fy = new float[zones.length];
         for (int i = 0; i < zones.length; i++) {
-            if (Double.isNaN(zones[i])) continue;
+            fine[i] = Double.NaN;
             int c = i % stat.zoneCols;
             int r = i / stat.zoneCols;
             float sx = (float) (stat.area[0] + (c + 0.5) / stat.zoneCols * (stat.area[2] - stat.area[0]));
             float sy = (float) (stat.area[1] + (r + 0.5) / stat.zoneRows * (stat.area[3] - stat.area[1]));
             float[] d = displayPointOfSensor(sx, sy);
-            int dc = (int) Math.floor((d[0] - fr.left) / Math.max(1e-6f, fr.width()) * 5);
-            int dr = (int) Math.floor((d[1] - fr.top) / Math.max(1e-6f, fr.height()) * 5);
+            float ux = (d[0] - fr.left) / Math.max(1e-6f, fr.width());
+            float uy = (d[1] - fr.top) / Math.max(1e-6f, fr.height());
+            fx[i] = ux;
+            fy[i] = uy;
+            if (Double.isNaN(zones[i])) continue;
+            fine[i] = zones[i];
+            int dc = (int) Math.floor(ux * 5);
+            int dr = (int) Math.floor(uy * 5);
             if (dc < 0 || dc > 4 || dr < 0 || dr > 4) continue;
             sum[dr * 5 + dc] += zones[i];
             count[dr * 5 + dc]++;
         }
         for (int i = 0; i < 25; i++) sum[i] = count[i] > 0 ? sum[i] / count[i] : Double.NaN;
+        diagFine = fine;
+        diagFineX = fx;
+        diagFineY = fy;
         return sum;
     }
 
