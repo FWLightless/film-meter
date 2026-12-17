@@ -120,6 +120,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private boolean classifyOn = true;
     private boolean objectsOn = true;
     private boolean facesOn = true;
+    /** Recommendation adds what the film likes and what the light colour costs it. */
+    private boolean filmCompOn = true;
     private int sceneIntent;
     private SceneAnalyzer analyzer;
     private final java.util.concurrent.ExecutorService analysisThread =
@@ -269,6 +271,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         classifyOn = prefs.getBoolean("classifyOn", true);
         objectsOn = prefs.getBoolean("objectsOn", true);
         facesOn = prefs.getBoolean("facesOn", true);
+        filmCompOn = prefs.getBoolean("filmCompOn", true);
         sceneIntent = clampInt(prefs.getInt("sceneIntent", 0), 0, 2);
         preferAdvice = prefs.getBoolean("preferAdvice", true);
         highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
@@ -340,6 +343,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("classifyOn", classifyOn)
                 .putBoolean("objectsOn", objectsOn)
                 .putBoolean("facesOn", facesOn)
+                .putBoolean("filmCompOn", filmCompOn)
                 .putInt("sceneIntent", sceneIntent)
                 .putBoolean("preferAdvice", preferAdvice)
                 .putInt("highlightPlace", highlightPlace)
@@ -1451,6 +1455,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         final boolean classify = classifyOn;
         final boolean objects = objectsOn;
         final boolean faces = facesOn;
+        Film film = currentFilm();
+        final double filmOver = filmCompOn && film != null ? film.overStopsAt(currentIso()) : 0;
+        final boolean tungstenFilm = film != null && film.tungsten();
+        final double kelvin = filmCompOn ? reading.kelvin : Double.NaN;
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
@@ -1470,7 +1478,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 found.errors.add("识别出错");
             }
             ExposureAdvisor.Advice a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
-                    found.subjects, found.tags, kind, intent);
+                    found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin);
             final SkyDetector.Result skyFinal = skyResult;
             final SceneAnalyzer.Result foundFinal = found;
             runOnUiThread(() -> showAdvice(a, rawEv, skyFinal, foundFinal));
@@ -1714,8 +1722,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (adviceShowingRaw) {
                 measureStatus.setText(String.format(Locale.US, "测光读数 · EV %.1f\n推荐 EV %.1f · %s", met, rec, l[0]));
             } else {
-                measureStatus.setText(String.format(Locale.US, "推荐 · EV %.1f · %s\n%s · 测光 EV %.1f",
-                        rec, l[0], l[1], met));
+                String extras = advice.extras();
+                measureStatus.setText(extras.isEmpty()
+                        ? String.format(Locale.US, "推荐 · EV %.1f · %s\n%s · 测光 EV %.1f", rec, l[0], l[1], met)
+                        : String.format(Locale.US, "推荐 · EV %.1f · %s\n%s · 含%s", rec, l[0], l[1], extras));
             }
             busyText.setVisibility(View.INVISIBLE);
             return;
@@ -1742,7 +1752,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (Math.abs(r.colourStops) >= 0.05) {
                 state += String.format(Locale.US, " · 光色修正 %+.1f", r.colourStops);
             }
-            if (!Double.isNaN(r.redGreen)) state += String.format(Locale.US, " · R/G %.2f", r.redGreen);
+            if (!Double.isNaN(r.kelvin)) state += String.format(Locale.US, " · 约 %dK", Math.round(r.kelvin / 100) * 100);
+            else if (!Double.isNaN(r.redGreen)) state += String.format(Locale.US, " · R/G %.2f", r.redGreen);
             lines.add(state);
             if (r.gainRaised) lines.add("极暗：手机已提高 ISO，建议用参考表核对");
         } else if (modeIndex == MeterEngine.METER_MULTI && multiPoints.isEmpty()) {
@@ -2215,7 +2226,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
             LinearLayout scene = card("场景识别");
             scene.addView(caption("按 Measure 时定格画面，在手机上识别天空、物体和场景，再按胶卷类型给出建议曝光。"
-                    + "点读数下方的说明可在建议和原始读数之间切换。只在平均、中央重点和矩阵模式下工作。"));
+                    + "右上角的「测光 / 推荐」可在两者之间切换。只在平均、中央重点和矩阵模式下工作。"));
             scene.addView(switchRow("Measure 时识别场景", sceneOn, on -> {
                 sceneOn = on;
                 save();
@@ -2240,6 +2251,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                     facesOn = on;
                     save();
                 }));
+                scene.addView(switchRow("按胶卷特性和光色加曝光", filmCompOn, on -> {
+                    filmCompOn = on;
+                    save();
+                }));
+                scene.addView(caption("消费级负片和电影卷转 C-41 一般多给 ⅓–⅔ 档更好看（已按你设的 ISO 扣除）；"
+                        + "灯光片在日光下、日光片在暖色灯光下，再多给最多 ⅔ 档。反转片不加。"));
                 scene.addView(divider());
                 scene.addView(caption("优先保住"));
                 scene.addView(segmented(new String[]{"自动", "高光", "暗部"}, sceneIntent, i -> {
@@ -2291,6 +2308,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (!Double.isNaN(r.redGreen)) {
                 sb.append(String.format(Locale.US, "\n光色 R/G %.2f B/G %.2f · 亮度修正 %+.2f 档 · %s%s", r.redGreen,
                         r.blueGreen, r.colourStops, r.lumaSource, lumaMode ? "" : "（已关闭）"));
+                if (!Double.isNaN(r.kelvin)) sb.append(String.format(Locale.US, " · 色温约 %.0fK", r.kelvin));
             } else {
                 sb.append("\n光色：没有拿到红蓝通道数据");
             }

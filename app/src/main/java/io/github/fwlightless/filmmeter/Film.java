@@ -125,6 +125,70 @@ public final class Film {
     }
 
     // ---------------------------------------------------------------------------------------------------------
+    // How the film likes to be exposed
+
+    /** Balanced for tungsten light (3200 K): the T stocks. */
+    public boolean tungsten() {
+        String n = name.toUpperCase(Locale.US);
+        return n.matches(".*\\b\\d+T\\b.*") || n.contains("TUNGSTEN");
+    }
+
+    /**
+     * Stops of extra exposure over box speed that usually give this film its best result in a C-41 lab scan:
+     * consumer and cross-processed motion-picture negatives get thin and grainy in the shadows at box speed.
+     * 0 for slide film, most black-and-white film and anything unknown.
+     */
+    public double preferredOverStops() {
+        if (custom) return 0;
+        Double v = PREFERRED_OVER.get(brand + " " + name);
+        return v != null ? v : 0;
+    }
+
+    /**
+     * Extra exposure the film likes beyond what [iso] already gives: rating 640T at 500 is already a third of
+     * the two thirds of a stop it likes. Rating it faster than the box (pushing) is left alone.
+     */
+    public double overStopsAt(int iso) {
+        if (!(iso > 0) || !(this.iso > 0)) return 0;
+        double want = preferredOverStops();
+        // ISO steps are nominal thirds (640 to 500 is a third of a stop).
+        double already = Math.round(3 * Math.log((double) this.iso / iso) / Math.log(2)) / 3.0;
+        if (already < -1.0 / 6) return 0;
+        return Math.max(0, Math.min(want, want - already));
+    }
+
+    private static final java.util.Map<String, Double> PREFERRED_OVER = new java.util.HashMap<>();
+
+    static {
+        double third = 1.0 / 3;
+        double twoThirds = 2.0 / 3;
+        String[][] table = {
+                // Consumer colour negative: plenty of room above, little below.
+                {"Kodak Gold 200", "2"}, {"Kodak UltraMax 400", "2"}, {"Kodak ColorPlus 200", "2"},
+                {"Kodak Pro Image 100", "1"},
+                {"Fujifilm Fujicolor 200", "2"}, {"Fujifilm Fujicolor C200", "2"},
+                {"Fujifilm Superia X-TRA 400", "2"}, {"Fujifilm Superia Premium 400", "2"},
+                {"Lomography Color Negative 100", "1"}, {"Lomography Color Negative 400", "1"},
+                {"Lomography Color Negative 800", "2"},
+                // Professional colour negative.
+                {"Kodak Portra 160", "1"}, {"Kodak Portra 400", "2"}, {"Kodak Portra 800", "1"},
+                {"Kodak Ektar 100", "1"},
+                {"Harman Phoenix 125", "2"}, {"Harman Phoenix II 200", "1"},
+                {"Lomography LomoChrome Purple", "3"}, {"Lomography LomoChrome Metropolis", "3"},
+                // Vision3 in C-41 (cross-processed) loses some speed; the ECN-2 originals are rated true.
+                {"CineStill 50D", "1"}, {"CineStill 400D", "1"}, {"CineStill 800T", "2"},
+                {"Reflx Lab 800 Tungsten", "2"}, {"Reflx Lab 400 Daylight", "2"},
+                {"Reflx Lab 640T AHU", "2"}, {"Reflx Lab 320D AHU", "1"},
+                // Chromogenic black and white.
+                {"Ilford XP2 Super 400", "2"},
+        };
+        for (String[] row : table) {
+            int thirds = Integer.parseInt(row[1]);
+            PREFERRED_OVER.put(row[0], thirds == 1 ? third : thirds == 2 ? twoThirds : thirds / 3.0);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
     // Custom films
 
     public static Film custom(String id, String name, int iso, String type, double power) {

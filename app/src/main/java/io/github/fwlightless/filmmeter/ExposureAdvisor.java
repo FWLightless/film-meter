@@ -49,6 +49,12 @@ final class ExposureAdvisor {
         boolean clipsHighlights;
         boolean blocksShadows;
         Subject subject;
+        /** Extra exposure (stops, included in ev) for how the film likes to be exposed. */
+        double filmComp;
+        /** Extra exposure (stops, included in ev) for light of the wrong colour for the film. */
+        double colourComp;
+        /** True when the light is bluer than the film is balanced for (tungsten film in daylight). */
+        boolean colourTooBlue;
 
         boolean changed() {
             return Math.abs(ev - matrixEv) >= 1.0 / 6;
@@ -64,6 +70,17 @@ final class ExposureAdvisor {
             String second = String.format(Locale.US, "高光%+.1f%s 暗部%+.1f%s", highlightStops,
                     clipsHighlights ? "!" : "", shadowStops, blocksShadows ? "!" : "").replace('-', '−');
             return new String[]{first, second};
+        }
+
+        /** The film and light-colour parts of the suggestion, e.g. "胶卷+⅓ 日光+⅔", or "" when none. */
+        String extras() {
+            StringBuilder b = new StringBuilder();
+            if (Math.round(filmComp * 3) != 0) b.append("胶卷").append(thirds(filmComp));
+            if (Math.round(colourComp * 3) != 0) {
+                if (b.length() > 0) b.append(' ');
+                b.append(colourTooBlue ? "日光" : "暖光").append(thirds(colourComp));
+            }
+            return b.toString();
         }
     }
 
@@ -83,6 +100,31 @@ final class ExposureAdvisor {
      */
     static Advice advise(double[] zoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
                          FilmKind kind, Intent intent) {
+        return advise(zoneEv, skyFrac, subjects, tags, kind, intent, 0, false, Double.NaN);
+    }
+
+    /**
+     * Extra exposure for light whose colour does not match the film's balance, in stops: a colour negative
+     * exposed without a correction filter starves the layer that sees the missing colour (blue under tungsten
+     * light, red in daylight for a tungsten stock), and a little more exposure keeps that layer off the toe.
+     * Two thirds of a stop at full mismatch, as an 85 or 80A filter would cost, eased in over the colours in
+     * between (sunrise light is already warm). Slide and black-and-white films get none: slide film just takes
+     * the cast, and black-and-white film barely notices.
+     */
+    static double colourComp(FilmKind kind, boolean tungstenFilm, double kelvin) {
+        if (kind != FilmKind.NEGATIVE || Double.isNaN(kelvin)) return 0;
+        double f = tungstenFilm ? (kelvin - 4000) / (5300 - 4000) : (4200 - kelvin) / (4200 - 3000);
+        double c = 2.0 / 3 * Math.max(0, Math.min(1, f));
+        return Math.round(c * 3) / 3.0;
+    }
+
+    /**
+     * @param filmOver     extra exposure the film likes beyond what its rating already gives, in stops
+     * @param tungstenFilm the film is balanced for tungsten light
+     * @param kelvin       colour temperature of the light, or NaN
+     */
+    static Advice advise(double[] zoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
+                         FilmKind kind, Intent intent, double filmOver, boolean tungstenFilm, double kelvin) {
         Advice a = new Advice();
         a.matrixEv = matrixEv(zoneEv, null);
         if (Double.isNaN(a.matrixEv)) {
@@ -177,7 +219,21 @@ final class ExposureAdvisor {
                 }
         }
         e = ExposureMath.clamp(e, m0 - 4, m0 + 4);
-        a.ev = e;
+        // How the film likes to be exposed: more density, but never past what the highlights can take.
+        double filmComp = Math.max(0, filmOver);
+        if (kind != FilmKind.SLIDE && filmComp > 0) {
+            filmComp = Math.min(filmComp, Math.max(0, head - (hi - e)));
+            filmComp = Math.floor(filmComp * 3 + 1e-6) / 3.0;
+        } else {
+            filmComp = 0;
+        }
+        e -= filmComp;
+        // The wrong light colour costs the film speed; the placement on the film stays where it is.
+        double colour = colourComp(kind, tungstenFilm, kelvin);
+        a.filmComp = filmComp;
+        a.colourComp = colour;
+        a.colourTooBlue = tungstenFilm;
+        a.ev = e - colour;
         a.subject = subject;
         a.highlightStops = hi - e;
         a.shadowStops = lo - e;

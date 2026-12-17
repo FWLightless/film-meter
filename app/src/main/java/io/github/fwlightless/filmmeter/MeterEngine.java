@@ -143,6 +143,8 @@ final class MeterEngine {
         /** Red / green ratio of the measured area, black removed. */
         double redGreen = Double.NaN;
         double blueGreen = Double.NaN;
+        /** Colour temperature of the light in kelvin, from the camera's colour matrices (NaN if unknown). */
+        double kelvin = Double.NaN;
         String lumaSource;
         /** Multi-spot / auto-zone: scene EV100 of each point (reference applied, fine offset not). */
         double[] pointEv;
@@ -670,6 +672,7 @@ final class MeterEngine {
                     chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2));
             lumaSource = "相机矩阵2";
         }
+        colourTemp = colourTemperature(chars);
         if (lumaWeights == null) {
             // Typical Bayer sensor (from a published DNG colour matrix): good to about a tenth of a stop.
             lumaWeights = new double[]{0.953, 0.893, -0.295};
@@ -1304,6 +1307,29 @@ final class MeterEngine {
         return new double[]{inv[1][0] * gD65, inv[1][1] * gD65, inv[1][2] * gD65};
     }
 
+    private static ColourTemperature colourTemperature(CameraCharacteristics chars) {
+        android.hardware.camera2.params.ColorSpaceTransform c1 = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1);
+        if (c1 == null) return null;
+        double[][] m1 = toMatrix(c1);
+        android.hardware.camera2.params.ColorSpaceTransform k1 = chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1);
+        if (k1 != null) m1 = multiply(toMatrix(k1), m1);
+        Integer i1 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1);
+        double t1 = i1 != null ? ColourTemperature.illuminantKelvin(i1) : Double.NaN;
+        if (Double.isNaN(t1)) t1 = 6504;
+        double[][] m2 = null;
+        double t2 = Double.NaN;
+        android.hardware.camera2.params.ColorSpaceTransform c2 = chars.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2);
+        Byte i2 = chars.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2);
+        if (c2 != null && i2 != null) {
+            m2 = toMatrix(c2);
+            android.hardware.camera2.params.ColorSpaceTransform k2 = chars.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2);
+            if (k2 != null) m2 = multiply(toMatrix(k2), m2);
+            t2 = ColourTemperature.illuminantKelvin(i2);
+            if (Double.isNaN(t2)) m2 = null;
+        }
+        return new ColourTemperature(m1, t1, m2, t2);
+    }
+
     private static double[][] toMatrix(android.hardware.camera2.params.ColorSpaceTransform t) {
         double[][] m = new double[3][3];
         for (int r = 0; r < 3; r++) {
@@ -1391,10 +1417,14 @@ final class MeterEngine {
     private double lastColourStops;
     private double lastRedGreen = Double.NaN;
     private double lastBlueGreen = Double.NaN;
+    private double lastKelvin = Double.NaN;
+    private ColourTemperature colourTemp;
 
     /** Luminance / green for the measured area, or 0 to leave green alone. */
     private double colourFactor(FrameStat stat, double[] blackCells) {
         lastRedGreen = Double.NaN;
+        lastBlueGreen = Double.NaN;
+        lastKelvin = Double.NaN;
         double[] w = lumaWeights;
         int[][] rb = redBlueOffsets();
         if (rb == null || Double.isNaN(stat.rMean) || blackCells == null || blackCells.length != 4) {
@@ -1406,6 +1436,8 @@ final class MeterEngine {
         if (!(g > 2)) return 0;
         lastRedGreen = r / g;
         lastBlueGreen = b / g;
+        ColourTemperature ct = colourTemp;
+        if (ct != null) lastKelvin = ct.kelvin(r, g, b);
         double[] cal = colourCal;
         if (cal != null && lastRedGreen > 0) {
             // Measured against a reference meter in two lights: interpolate in log red/green.
@@ -1550,6 +1582,7 @@ final class MeterEngine {
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;
+        reading.kelvin = lastKelvin;
         reading.lumaSource = lumaSource;
 
         if (saturated) {
@@ -1677,6 +1710,7 @@ final class MeterEngine {
         reading.colourStops = lastColourStops;
         reading.redGreen = lastRedGreen;
         reading.blueGreen = lastBlueGreen;
+        reading.kelvin = lastKelvin;
         reading.lumaSource = lumaSource;
         reading.signal = sMax;
         reading.pointX = px;
