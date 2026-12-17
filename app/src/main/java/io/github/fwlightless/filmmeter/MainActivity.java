@@ -130,7 +130,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private double adviceRawEv = Double.NaN;
     private boolean adviceShowingRaw;
     private final Runnable unfreeze = this::unfreeze;
-    private static final long FREEZE_MS = 2500;
     /** Waiting for a precise (long, base-ISO) reading after Measure in low light; the frame is frozen. */
     private boolean preciseWaiting;
     private long preciseSince;
@@ -139,6 +138,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
     private int highlightPlace = 1;
     private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
+    private LinearLayout sourceSwitch;
+    private TextView sourceMeter, sourceAdvice;
     private IconView gridIcon, lockIcon;
     private FocalPill focalPill;
     private NumberPicker evWheel, isoWheel, compWheel, filterWheel;
@@ -507,7 +508,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             live = !live;
             measurePending = false;
             cancelPrecise();
-            if (live) clearAdvice();
+            if (live) {
+                clearAdvice();
+                if (!analyzing) unfreeze();
+            }
             save();
             refreshAll();
             Toast.makeText(this, live ? "实时：刻度跟随读数" : "锁定：点 Measure 更新读数", Toast.LENGTH_SHORT).show();
@@ -522,39 +526,44 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         tools.addView(lockIcon, new LinearLayout.LayoutParams(dp(30), dp(34)));
         viewer.addView(tools);
 
+        // Measure card: a title row (histogram, Measure, and a fixed slot on the right for 测量中 or the
+        // 测光 / 推荐 switch), then the status across the full width, always two lines so nothing moves.
         LinearLayout measure = new LinearLayout(this);
-        measure.setOrientation(LinearLayout.HORIZONTAL);
-        measure.setGravity(Gravity.CENTER_VERTICAL);
-        measure.setPadding(dp(10), dp(2), dp(10), dp(8));
+        measure.setOrientation(LinearLayout.VERTICAL);
+        measure.setPadding(dp(10), dp(4), dp(10), dp(8));
         measure.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(40, 0, 0, 0)), null,
                 new ColorDrawable(Color.WHITE)));
         measure.setOnClickListener(v -> measure());
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         histView = new HistogramView(this);
-        measure.addView(histView, new LinearLayout.LayoutParams(dp(64), dp(30)));
-        LinearLayout measureTexts = new LinearLayout(this);
-        measureTexts.setOrientation(LinearLayout.VERTICAL);
-        measureTexts.setGravity(Gravity.CENTER);
+        titleRow.addView(histView, new LinearLayout.LayoutParams(dp(64), dp(30)));
         measureTitle = text("Measure", T_TITLE, INK);
         measureTitle.setGravity(Gravity.CENTER);
-        measureStatus = text("", T_SMALL, MUTED_INK);
-        measureStatus.setGravity(Gravity.CENTER);
-        // Always two lines tall, so the title never moves when the status text changes.
-        measureStatus.setLines(2);
-        measureStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        measureStatus.setPadding(0, dp(3), 0, 0);
-        measureStatus.setOnClickListener(v -> {
-            if (advice != null && !live) toggleAdvice();
-            else measure();
-        });
-        measureTexts.addView(measureTitle);
-        measureTexts.addView(measureStatus);
-        measure.addView(measureTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        measureTitle.setSingleLine(true);
+        titleRow.addView(measureTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout rightSlot = new FrameLayout(this);
         busyText = text("测量中", T_SMALL, MUTED_INK);
         busyText.setGravity(Gravity.CENTER);
         busyText.setSingleLine(true);
         busyText.setVisibility(View.INVISIBLE);
-        measure.addView(busyText, new LinearLayout.LayoutParams(dp(64), dp(30)));
-        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
+        rightSlot.addView(busyText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        sourceSwitch = buildSourceSwitch();
+        sourceSwitch.setVisibility(View.GONE);
+        rightSlot.addView(sourceSwitch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        titleRow.addView(rightSlot, new LinearLayout.LayoutParams(dp(84), dp(30)));
+        measure.addView(titleRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        measureStatus = text("", T_SMALL, MUTED_INK);
+        measureStatus.setGravity(Gravity.CENTER);
+        measureStatus.setLines(2);
+        measureStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        measure.addView(measureStatus, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        viewer.addView(measure, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- Wheels
         FrameLayout wheels = new FrameLayout(this);
@@ -1030,7 +1039,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     public void onReading(MeterEngine.Reading reading) {
         lastReading = reading;
         if (!reading.saturated) setPreviewGain(reading.previewUnderStops);
-        if (zoneDiag) {
+        if (zoneDiag && !frozen()) {
             double[] z = reading.zoneEv;
             if (z != null) {
                 double[] shown = new double[z.length];
@@ -1204,6 +1213,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void onSpotTapped(float x, float y) {
+        if (frozen() && !analyzing && !preciseWaiting) {
+            unfreeze();
+            refreshReading();
+            return;
+        }
         if (modeIndex == MeterEngine.METER_MULTI) {
             for (int i = 0; i < multiPoints.size(); i++) {
                 float[] p = multiPoints.get(i);
@@ -1320,10 +1334,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             return;
         }
         endPrecise();
-        if (pendingFrame != null) {
-            pendingFrame = null;
-            frozenView.postDelayed(unfreeze, 600);
-        }
+        // Like a spot meter's hold: the frame and the reading stay frozen until the viewfinder is tapped, Live is
+        // switched on, or Measure is pressed again.
+        android.graphics.Bitmap still = pendingFrame != null ? pendingFrame : grabPreview();
+        pendingFrame = null;
+        if (still != null) showFrozen(still);
+        live = false;
         measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
         refreshLockIcon();
         scaleEv = ev;
@@ -1490,7 +1506,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (!found.errors.isEmpty()) {
             Toast.makeText(this, TextUtils.join("，", found.errors), Toast.LENGTH_SHORT).show();
         }
-        frozenView.postDelayed(unfreeze, FREEZE_MS);
+    }
+
+    private boolean frozen() {
+        return frozenView != null && frozenView.getVisibility() == View.VISIBLE;
     }
 
     private void unfreeze() {
@@ -1498,6 +1517,46 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         frozenView.setVisibility(View.GONE);
         frozenView.setImageBitmap(null);
         overlay.setAnalysis(null, 0, 0, null, null);
+    }
+
+    /** The 测光 / 推荐 switch: which of the two values the scale shows after a recognised Measure. */
+    private LinearLayout buildSourceSwitch() {
+        LinearLayout sw = new LinearLayout(this);
+        sw.setOrientation(LinearLayout.HORIZONTAL);
+        sw.setGravity(Gravity.CENTER);
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(Color.rgb(236, 236, 236));
+        track.setCornerRadius(dp(15));
+        sw.setBackground(track);
+        sw.setPadding(dp(2), dp(2), dp(2), dp(2));
+        sourceMeter = text("测光", 12, INK);
+        sourceAdvice = text("推荐", 12, INK);
+        for (TextView t : new TextView[]{sourceMeter, sourceAdvice}) {
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            sw.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
+        sourceMeter.setOnClickListener(v -> {
+            if (!adviceShowingRaw) toggleAdvice();
+        });
+        sourceAdvice.setOnClickListener(v -> {
+            if (adviceShowingRaw) toggleAdvice();
+        });
+        return sw;
+    }
+
+    private void refreshSourceSwitch() {
+        boolean show = advice != null && !live;
+        sourceSwitch.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        for (TextView t : new TextView[]{sourceMeter, sourceAdvice}) {
+            boolean on = (t == sourceAdvice) != adviceShowingRaw;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(on ? TAN : Color.TRANSPARENT);
+            bg.setCornerRadius(dp(13));
+            t.setBackground(bg);
+            t.setTextColor(on ? INK : MUTED_INK);
+        }
     }
 
     /** Switches the scale between the suggestion and the plain reading. */
@@ -1572,7 +1631,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         refreshStatus();
         refreshPointOverlay();
         histView.setVisibility(histogram ? View.VISIBLE : View.INVISIBLE);
-        histView.setBins(histogram && lastReading != null ? lastReading.histogram : null);
+        MeterEngine.Reading shown = frozen() && measuredReading != null ? measuredReading : lastReading;
+        histView.setBins(histogram && shown != null ? shown.histogram : null);
     }
 
     /** Updates the slide rule for [ev] (EV100). */
@@ -1592,15 +1652,22 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void refreshStatus() {
         List<String> lines = new ArrayList<>();
+        refreshSourceSwitch();
         if (advice != null && !live) {
-            // The status has room for two lines: give both to the suggestion.
+            double rec = advice.ev + fineSixths / 6.0;
+            double met = adviceRawEv + fineSixths / 6.0;
+            String[] l = advice.summaryLines();
             if (adviceShowingRaw) {
-                measureStatus.setText(String.format(Locale.US, "原始读数 EV %.1f\n点此换回建议",
-                        adviceRawEv + fineSixths / 6.0));
+                measureStatus.setText(String.format(Locale.US, "测光读数 · EV %.1f\n推荐 EV %.1f · %s", met, rec, l[0]));
             } else {
-                String[] l = advice.summaryLines();
-                measureStatus.setText(l[0] + "\n" + l[1]);
+                measureStatus.setText(String.format(Locale.US, "推荐 · EV %.1f · %s\n%s · 测光 EV %.1f",
+                        rec, l[0], l[1], met));
             }
+            busyText.setVisibility(View.INVISIBLE);
+            return;
+        }
+        if (frozen() && !live && !Double.isNaN(scaleEv)) {
+            measureStatus.setText(String.format(Locale.US, "测光读数 · EV %.1f（已定格）\n点画面继续取景", scaleEv));
             busyText.setVisibility(View.INVISIBLE);
             return;
         }
