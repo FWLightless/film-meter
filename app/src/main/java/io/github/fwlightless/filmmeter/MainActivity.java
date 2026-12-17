@@ -129,6 +129,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private ExposureAdvisor.Advice advice;
     private double adviceRawEv = Double.NaN;
     private boolean adviceShowingRaw;
+    /** Which value Measure puts on the scale when there is a recognition result: the suggestion or the reading. */
+    private boolean preferAdvice = true;
+    /** Short progress label for the slot beside Measure, and a longer line for the status; null when idle. */
+    private String progressLabel;
+    private String progressLine;
     private final Runnable unfreeze = this::unfreeze;
     /** Waiting for a precise (long, base-ISO) reading after Measure in low light; the frame is frozen. */
     private boolean preciseWaiting;
@@ -137,7 +142,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private static final long PRECISE_WAIT_MS = 6000;
     private static final double[] HIGHLIGHT_PLACES = {1.5, 2.0, 2.5};
     private int highlightPlace = 1;
-    private TextView settingsChip, modeChip, filmChip, formatText, measureTitle, measureStatus, busyText;
+    private TextView settingsChip, modeChip, formatText, measureTitle, measureStatus, busyText;
     private LinearLayout sourceSwitch;
     private TextView sourceMeter, sourceAdvice;
     private IconView gridIcon, lockIcon;
@@ -265,6 +270,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         objectsOn = prefs.getBoolean("objectsOn", true);
         facesOn = prefs.getBoolean("facesOn", true);
         sceneIntent = clampInt(prefs.getInt("sceneIntent", 0), 0, 2);
+        preferAdvice = prefs.getBoolean("preferAdvice", true);
         highlightPlace = clampInt(prefs.getInt("highlightPlace", 1), 0, HIGHLIGHT_PLACES.length - 1);
         live = prefs.getBoolean("live", false);
         isoLocked = prefs.getBoolean("isoLocked", false);
@@ -335,6 +341,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 .putBoolean("objectsOn", objectsOn)
                 .putBoolean("facesOn", facesOn)
                 .putInt("sceneIntent", sceneIntent)
+                .putBoolean("preferAdvice", preferAdvice)
                 .putInt("highlightPlace", highlightPlace)
                 .putBoolean("live", live)
                 .putBoolean("isoLocked", isoLocked)
@@ -444,10 +451,10 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             showModePage();
             return true;
         });
-        filmChip = chip("胶卷", v -> showFilmPage());
+        sourceSwitch = buildSourceSwitch();
         chips.addView(settingsChip, chipParams(1f));
         chips.addView(modeChip, chipParams(1f));
-        chips.addView(filmChip, chipParams(1f));
+        chips.addView(sourceSwitch, chipParams(1f));
         panel.addView(chips);
 
         LinearLayout viewer = new LinearLayout(this);
@@ -550,11 +557,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         busyText.setVisibility(View.INVISIBLE);
         rightSlot.addView(busyText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        sourceSwitch = buildSourceSwitch();
-        sourceSwitch.setVisibility(View.GONE);
-        rightSlot.addView(sourceSwitch, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        titleRow.addView(rightSlot, new LinearLayout.LayoutParams(dp(84), dp(30)));
+        titleRow.addView(rightSlot, new LinearLayout.LayoutParams(dp(64), dp(30)));
         measure.addView(titleRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
         measureStatus = text("", T_SMALL, MUTED_INK);
         measureStatus.setGravity(Gravity.CENTER);
@@ -925,6 +928,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     /** Abandons a precise Measure in progress. */
     private void cancelPrecise() {
         if (!preciseWaiting && pendingFrame == null) return;
+        progressLabel = null;
         endPrecise();
         pendingFrame = null;
         if (!analyzing && frozenView != null) unfreeze();
@@ -1319,12 +1323,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (!force && lastReading != null && (!lastReading.stable || lastReading.saturated)) {
             if (!measurePending) measurePendingSince = android.os.SystemClock.uptimeMillis();
             measurePending = true;
-            measureTitle.setText("…");
+            setProgress("等待稳定", "读数还在变化，稳定后自动测光");
             return;
         }
         measurePending = false;
         if (Double.isNaN(ev)) {
             cancelPrecise();
+            progressLabel = null;
             refreshLockIcon();
             Toast.makeText(this, "还没有读数", Toast.LENGTH_SHORT).show();
             return;
@@ -1340,6 +1345,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         pendingFrame = null;
         if (still != null) showFrozen(still);
         live = false;
+        progressLabel = null;
+        showMeasuredZones(lastReading != null ? lastReading.zoneEv : null);
         measureTitle.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
         refreshLockIcon();
         scaleEv = ev;
@@ -1361,7 +1368,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         preciseWaiting = true;
         preciseSince = android.os.SystemClock.uptimeMillis();
         measurePending = false;
-        measureTitle.setText("精确测量…");
+        setProgress("精确测量", "暗光精确测量中，请拿稳手机");
+        if (overlay != null) overlay.setZoneEv(null);
         engine.setPrecise(true);
         return true;
     }
@@ -1431,10 +1439,11 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
         showFrozen(full);
         analyzing = true;
-        measureTitle.setText("识别中…");
+        setProgress("识别中", "正在识别场景…");
         overlay.setAnalysis(null, 0, 0, null, null);
 
         final double[] zones = reading.zoneEv.clone();
+        lastAnalysedZones = zones;
         final double rawEv = reading.ev100;
         final ExposureAdvisor.FilmKind kind = filmKind();
         final ExposureAdvisor.Intent intent = ExposureAdvisor.Intent.values()[sceneIntent];
@@ -1480,6 +1489,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (isFinishing() || isDestroyed()) return;
         if (Double.isNaN(a.ev)) {
             // Nothing to suggest: fall back to the plain reading, as without recognition.
+            progressLabel = null;
             unfreeze();
             live = false;
             measuredReading = lastReading;
@@ -1492,10 +1502,12 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         }
         advice = a;
         adviceRawEv = rawEv;
-        adviceShowingRaw = false;
+        adviceShowingRaw = !preferAdvice;
         live = false;
         measuredReading = lastReading;
-        scaleEv = a.ev + fineSixths / 6.0;
+        scaleEv = (preferAdvice ? a.ev : rawEv) + fineSixths / 6.0;
+        progressLabel = null;
+        showMeasuredZones(zonesOf(a));
         syncEvWheel();
         overlay.setAnalysis(sky != null ? sky.mask : null, sky != null ? sky.cols : 0, sky != null ? sky.rows : 0,
                 found.subjects, a.subject);
@@ -1506,6 +1518,24 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         if (!found.errors.isEmpty()) {
             Toast.makeText(this, TextUtils.join("，", found.errors), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** The zone numbers of the measurement, frozen with the frame (diagnostics only). */
+    private void showMeasuredZones(double[] zones) {
+        if (!zoneDiag || overlay == null) return;
+        if (zones == null) {
+            overlay.setZoneEv(null);
+            return;
+        }
+        double[] shown = new double[zones.length];
+        for (int i = 0; i < zones.length; i++) shown[i] = zones[i] + fineSixths / 6.0;
+        overlay.setZoneEv(shown);
+    }
+
+    private double[] lastAnalysedZones;
+
+    private double[] zonesOf(ExposureAdvisor.Advice a) {
+        return lastAnalysedZones;
     }
 
     private boolean frozen() {
@@ -1519,44 +1549,62 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         overlay.setAnalysis(null, 0, 0, null, null);
     }
 
-    /** The 测光 / 推荐 switch: which of the two values the scale shows after a recognised Measure. */
+    /**
+     * The 测光 / 推荐 switch in the top bar: which value Measure puts on the scale, the meter reading or the
+     * suggestion from scene recognition. It is a standing choice; after a Measure it also switches the value shown.
+     */
     private LinearLayout buildSourceSwitch() {
         LinearLayout sw = new LinearLayout(this);
         sw.setOrientation(LinearLayout.HORIZONTAL);
         sw.setGravity(Gravity.CENTER);
-        GradientDrawable track = new GradientDrawable();
-        track.setColor(Color.rgb(236, 236, 236));
-        track.setCornerRadius(dp(15));
-        sw.setBackground(track);
-        sw.setPadding(dp(2), dp(2), dp(2), dp(2));
-        sourceMeter = text("测光", 12, INK);
-        sourceAdvice = text("推荐", 12, INK);
+        sw.setBackground(round(CHIP, 23));
+        sw.setPadding(dp(4), dp(4), dp(4), dp(4));
+        sourceMeter = text("测光", T_SMALL + 2, Color.WHITE);
+        sourceAdvice = text("推荐", T_SMALL + 2, Color.WHITE);
         for (TextView t : new TextView[]{sourceMeter, sourceAdvice}) {
             t.setGravity(Gravity.CENTER);
             t.setSingleLine(true);
             sw.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
-        sourceMeter.setOnClickListener(v -> {
-            if (!adviceShowingRaw) toggleAdvice();
-        });
-        sourceAdvice.setOnClickListener(v -> {
-            if (adviceShowingRaw) toggleAdvice();
-        });
+        sourceMeter.setOnClickListener(v -> setSource(false));
+        sourceAdvice.setOnClickListener(v -> setSource(true));
         return sw;
     }
 
+    private void setSource(boolean useAdvice) {
+        boolean available = advice != null && !live;
+        if (useAdvice && !available && !sceneOn) {
+            Toast.makeText(this, "推荐需要打开 设置 → 场景识别", Toast.LENGTH_SHORT).show();
+        }
+        if (preferAdvice != useAdvice) {
+            preferAdvice = useAdvice;
+            save();
+        }
+        if (available && adviceShowingRaw == useAdvice) toggleAdvice();
+        else refreshSourceSwitch();
+    }
+
     private void refreshSourceSwitch() {
-        boolean show = advice != null && !live;
-        sourceSwitch.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (!show) return;
+        if (sourceSwitch == null) return;
+        boolean available = advice != null && !live;
+        boolean showingAdvice = available ? !adviceShowingRaw : preferAdvice;
         for (TextView t : new TextView[]{sourceMeter, sourceAdvice}) {
-            boolean on = (t == sourceAdvice) != adviceShowingRaw;
+            boolean on = (t == sourceAdvice) == showingAdvice;
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(on ? TAN : Color.TRANSPARENT);
-            bg.setCornerRadius(dp(13));
+            bg.setCornerRadius(dp(19));
             t.setBackground(bg);
-            t.setTextColor(on ? INK : MUTED_INK);
+            t.setTextColor(on ? INK : Color.rgb(170, 170, 170));
         }
+        // No suggestion to show right now: the 推荐 half is dimmed (it still applies to the next Measure).
+        sourceAdvice.setAlpha(available || !preferAdvice ? 1f : 0.55f);
+    }
+
+    /** Shows progress beside Measure and in the status line; null to clear. */
+    private void setProgress(String label, String line) {
+        progressLabel = label;
+        progressLine = line;
+        refreshStatus();
     }
 
     /** Switches the scale between the suggestion and the plain reading. */
@@ -1587,7 +1635,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
 
     private void refreshAll() {
         Film film = currentFilm();
-        filmChip.setText(film != null ? film.name : "胶卷");
         modeChip.setText(MODE_SHORT[modeIndex]);
         gridIcon.setColor(thirds ? INK : MUTED);
         refreshLockIcon();
@@ -1653,6 +1700,13 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     private void refreshStatus() {
         List<String> lines = new ArrayList<>();
         refreshSourceSwitch();
+        if (progressLabel != null) {
+            busyText.setText(progressLabel);
+            busyText.setVisibility(View.VISIBLE);
+            measureStatus.setText(progressLine);
+            return;
+        }
+        busyText.setText("测量中");
         if (advice != null && !live) {
             double rec = advice.ev + fineSixths / 6.0;
             double met = adviceRawEv + fineSixths / 6.0;
