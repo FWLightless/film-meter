@@ -47,12 +47,12 @@ final class LightSensors implements SensorEventListener {
         flicker = fl;
     }
 
-    boolean available() {
-        return rear != null || front != null;
-    }
-
     void start() {
         if (manager == null) return;
+        // Readings from before a pause may be from another room.
+        rearKelvin = Double.NaN;
+        frontKelvin = Double.NaN;
+        flickerHz = Double.NaN;
         for (Sensor s : new Sensor[]{rear, front, flicker}) {
             if (s == null) continue;
             try {
@@ -66,25 +66,34 @@ final class LightSensors implements SensorEventListener {
         if (manager != null) manager.unregisterListener(this);
     }
 
-    /** Colour temperature from the rear sensor, else the front one; NaN if neither has a recent reading. */
+    /**
+     * Whether a reading taken at [at] still holds. A sensor that reports on change goes quiet while the light
+     * stays the same, so its last value holds until the listener stops; one that reports continuously must have
+     * reported recently.
+     */
+    private static boolean fresh(Sensor s, double v, long at) {
+        if (Double.isNaN(v)) return false;
+        if (s.getReportingMode() == Sensor.REPORTING_MODE_ON_CHANGE) return true;
+        return SystemClock.elapsedRealtime() - at < FRESH_MS;
+    }
+
+    /** Colour temperature from the rear sensor, else the front one; NaN if neither has a current reading. */
     double kelvin() {
-        long now = SystemClock.elapsedRealtime();
-        if (!Double.isNaN(rearKelvin) && now - rearAt < FRESH_MS) return rearKelvin;
-        if (!Double.isNaN(frontKelvin) && now - frontAt < FRESH_MS) return frontKelvin;
+        if (rear != null && fresh(rear, rearKelvin, rearAt)) return rearKelvin;
+        if (front != null && fresh(front, frontKelvin, frontAt)) return frontKelvin;
         return Double.NaN;
     }
 
     /** Which sensor kelvin() came from: "背面" / "正面" / null. */
     String source() {
-        long now = SystemClock.elapsedRealtime();
-        if (!Double.isNaN(rearKelvin) && now - rearAt < FRESH_MS) return "背面";
-        if (!Double.isNaN(frontKelvin) && now - frontAt < FRESH_MS) return "正面";
+        if (rear != null && fresh(rear, rearKelvin, rearAt)) return "背面";
+        if (front != null && fresh(front, frontKelvin, frontAt)) return "正面";
         return null;
     }
 
     /** Flicker frequency the rear sensor reports (about 100 or 120 Hz under mains lighting), or NaN. */
     double flickerHz() {
-        return SystemClock.elapsedRealtime() - flickerAt < FRESH_MS ? flickerHz : Double.NaN;
+        return flicker != null && fresh(flicker, flickerHz, flickerAt) ? flickerHz : Double.NaN;
     }
 
     static boolean plausibleKelvin(float v) {

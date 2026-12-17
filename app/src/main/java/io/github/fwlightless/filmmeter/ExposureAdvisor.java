@@ -66,17 +66,20 @@ final class ExposureAdvisor {
         boolean colourTooBlue;
         /** Lamps in the frame were left out of the metering. */
         boolean lightsLeftOut;
-
-        boolean changed() {
-            return Math.abs(ev - matrixEv) >= 1.0 / 6;
-        }
+        /** Colour temperature of the light the suggestion assumed, or NaN. */
+        double kelvin = Double.NaN;
+        /**
+         * The reading the suggestion is compared with on screen (the metering mode's own reading), or NaN to
+         * compare with the matrix value of the zones.
+         */
+        double meteredEv = Double.NaN;
 
         /**
          * Two short lines for the screen (about eleven characters each fit): the scene and suggestion, then
          * where the brightest and darkest zones land, with "!" when they fall outside what the film holds.
          */
         String[] summaryLines() {
-            double d = matrixEv - ev; // more exposure = positive compensation
+            double d = (Double.isNaN(meteredEv) ? matrixEv : meteredEv) - ev; // more exposure = positive
             String first = scene + (lightsLeftOut ? " · 避开灯" : "")
                     + (Math.abs(d) >= 1.0 / 6 ? " · 建议" + thirds(d) : " · 按矩阵");
             String second = String.format(Locale.US, "高光%+.1f%s 暗部%+.1f%s", highlightStops,
@@ -299,6 +302,7 @@ final class ExposureAdvisor {
         a.filmComp = filmComp;
         a.colourComp = colour;
         a.colourTooBlue = tungstenFilm;
+        a.kelvin = kelvin;
         a.ev = e - colour;
         a.subject = subject;
         a.highlightStops = hi - e;

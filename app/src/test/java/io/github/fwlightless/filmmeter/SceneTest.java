@@ -59,7 +59,7 @@ public class SceneTest {
         ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
                 ExposureAdvisor.FilmKind.SLIDE, ExposureAdvisor.Intent.AUTO);
         assertEquals(10, a.ev, 0.01);
-        assertFalse(a.changed());
+        assertTrue(a.summaryLines()[0].endsWith("按矩阵"));
     }
 
     @Test
@@ -161,6 +161,17 @@ public class SceneTest {
         assertFalse(ExposureAdvisor.advise(bright, null, new ArrayList<>(), Collections.emptyList(),
                 ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, lights)
                 .lightsLeftOut);
+    }
+
+    @Test
+    public void compensationIsShownAgainstTheModesOwnReading() {
+        double[] z = new double[25];
+        java.util.Arrays.fill(z, 10);
+        ExposureAdvisor.Advice a = ExposureAdvisor.advise(z, null, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO);
+        // Centre-weighted read a third brighter than the zones' matrix value: the suggestion is a third more.
+        a.meteredEv = 10 + 1.0 / 3;
+        assertTrue(a.summaryLines()[0], a.summaryLines()[0].endsWith("建议+⅓"));
     }
 
     @Test

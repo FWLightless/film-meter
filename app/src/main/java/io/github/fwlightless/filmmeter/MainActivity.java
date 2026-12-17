@@ -551,8 +551,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             measurePending = false;
             cancelPrecise();
             if (live) {
+                cancelAnalysis();
                 clearAdvice();
-                if (!analyzing) unfreeze();
+                unfreeze();
             }
             save();
             refreshAll();
@@ -638,6 +639,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             measuredReading = null;
             measurePending = false;
             cancelPrecise();
+            cancelAnalysis();
             clearAdvice();
             if (live) {
                 live = false;
@@ -1239,6 +1241,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return modeIndex != MeterEngine.METER_SPOT && modeIndex != MeterEngine.METER_MULTI;
     }
 
+    /**
+     * Modes the suggestion works in: those that weigh the whole frame. Highlight priority and auto-zone already
+     * decide where the exposure goes, and spot and multi-spot are the photographer's own choice.
+     */
+    private boolean sceneMode() {
+        return modeIndex == MeterEngine.METER_CENTER || modeIndex == MeterEngine.METER_AVERAGE
+                || modeIndex == MeterEngine.METER_MATRIX;
+    }
+
     private boolean pointMode() {
         return modeIndex == MeterEngine.METER_MULTI || modeIndex == MeterEngine.METER_AUTO_ZONE;
     }
@@ -1367,7 +1378,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private void measure(boolean force) {
-        if (preciseWaiting) return;
+        // Recognition takes a moment; a second press meanwhile would only queue another run.
+        if (preciseWaiting || analyzing) return;
         if (!force && engine != null && lastReading != null && lastReading.timeCapped && startPrecise()) return;
         double ev = liveEv();
         if (!force && lastReading != null && (!lastReading.stable || lastReading.saturated)) {
@@ -1385,7 +1397,7 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             return;
         }
         clearAdvice();
-        if (sceneOn && lastReading != null && lastReading.zoneEv != null && wholeFrame() && startAnalysis(lastReading)) {
+        if (sceneOn && lastReading != null && lastReading.zoneEv != null && sceneMode() && startAnalysis(lastReading)) {
             return;
         }
         endPrecise();
@@ -1476,6 +1488,29 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return !Double.isNaN(k) ? k : r != null ? r.kelvin : Double.NaN;
     }
 
+    /**
+     * The light colour the suggestion works with: the light source chosen in settings, else the measured one
+     * with the brightness floor (bright light is daylight, whatever the frame's colours say).
+     */
+    private double adviceKelvin(MeterEngine.Reading r) {
+        if (lightSource == 1) return 5500;
+        if (lightSource == 2) return 3200;
+        if (r == null) return Double.NaN;
+        double ev = r.zoneEv != null ? ExposureAdvisor.matrixEv(r.zoneEv, null) : r.ev100;
+        return ExposureAdvisor.brightnessPrior(lightKelvin(r), ev);
+    }
+
+    /** Bumped to drop a recognition result the photographer has moved on from. */
+    private int analysisSeq;
+
+    /** Abandons recognition in progress: its result is ignored when it arrives. */
+    private void cancelAnalysis() {
+        if (!analyzing) return;
+        analysisSeq++;
+        analyzing = false;
+        progressLabel = null;
+    }
+
     /** Freezes the frame and starts recognition; false if there is no picture to work on. */
     private boolean startAnalysis(MeterEngine.Reading reading) {
         android.graphics.Bitmap full = pendingFrame != null ? pendingFrame : grabPreview();
@@ -1516,9 +1551,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         Film film = currentFilm();
         final double filmOver = filmCompOn && film != null ? film.overStopsAt(currentIso()) : 0;
         final boolean tungstenFilm = film != null && film.tungsten();
-        final double kelvin = !filmCompOn ? Double.NaN
-                : lightSource == 1 ? 5500 : lightSource == 2 ? 3200
-                : ExposureAdvisor.brightnessPrior(lightKelvin(reading), ExposureAdvisor.matrixEv(zones, null));
+        final double kelvin = filmCompOn ? adviceKelvin(reading) : Double.NaN;
+        final int seq = ++analysisSeq;
         analysisThread.execute(() -> {
             SkyDetector.Result skyResult = null;
             SceneAnalyzer.Result found;
@@ -1566,11 +1600,22 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 }
                 lights = sceneMap.zones[SkySegmenter.LIGHT];
             }
-            ExposureAdvisor.Advice a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
-                    found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin, lights);
+            ExposureAdvisor.Advice a;
+            try {
+                a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
+                        found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin, lights);
+            } catch (RuntimeException e) {
+                // Never leave Measure waiting on a result that will not come: fall back to the plain reading.
+                android.util.Log.w("Lightless", "advice", e);
+                a = new ExposureAdvisor.Advice();
+                a.ev = Double.NaN;
+                found.errors.add("建议出错，已用测光读数");
+            }
             final SkyDetector.Result skyFinal = skyResult;
             final SceneAnalyzer.Result foundFinal = found;
-            runOnUiThread(() -> showAdvice(a, rawEv, skyFinal, foundFinal));
+            a.meteredEv = rawEv;
+            final ExposureAdvisor.Advice advised = a;
+            runOnUiThread(() -> showAdvice(seq, reading, advised, rawEv, skyFinal, foundFinal));
         });
         return true;
     }
@@ -1581,30 +1626,32 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         return new android.graphics.ColorMatrixColorFilter(cm);
     }
 
-    private void showAdvice(ExposureAdvisor.Advice a, double rawEv, SkyDetector.Result sky, SceneAnalyzer.Result found) {
+    private void showAdvice(int seq, MeterEngine.Reading reading, ExposureAdvisor.Advice a, double rawEv,
+                            SkyDetector.Result sky, SceneAnalyzer.Result found) {
+        if (seq != analysisSeq || isFinishing() || isDestroyed()) return;
         analyzing = false;
-        if (isFinishing() || isDestroyed()) return;
         if (Double.isNaN(a.ev)) {
             // Nothing to suggest: fall back to the plain reading, as without recognition.
             progressLabel = null;
             unfreeze();
             live = false;
-            measuredReading = lastReading;
+            measuredReading = reading;
             if (!Double.isNaN(rawEv)) scaleEv = rawEv + fineSixths / 6.0;
             syncEvWheel();
             refreshLockIcon();
             save();
             refreshReading();
+            if (!found.errors.isEmpty()) Toast.makeText(this, TextUtils.join("，", found.errors), Toast.LENGTH_SHORT).show();
             return;
         }
         advice = a;
         adviceRawEv = rawEv;
         adviceShowingRaw = !preferAdvice;
         live = false;
-        measuredReading = lastReading;
+        measuredReading = reading;
         scaleEv = (preferAdvice ? a.ev : rawEv) + fineSixths / 6.0;
         progressLabel = null;
-        showMeasuredZones(zonesOf(a));
+        showMeasuredZones(lastAnalysedZones);
         syncEvWheel();
         overlay.setAnalysis(sky != null ? sky.mask : null, sky != null ? sky.cols : 0, sky != null ? sky.rows : 0,
                 found.subjects, a.subject);
@@ -1630,10 +1677,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
     }
 
     private double[] lastAnalysedZones;
-
-    private double[] zonesOf(ExposureAdvisor.Advice a) {
-        return lastAnalysedZones;
-    }
 
     private boolean frozen() {
         return frozenView != null && frozenView.getVisibility() == View.VISIBLE;
@@ -1842,8 +1885,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (Math.abs(r.colourStops) >= 0.05) {
                 state += String.format(Locale.US, " · 光色修正 %+.1f", r.colourStops);
             }
-            double k = lightKelvin(r);
-            if (!Double.isNaN(k)) state += String.format(Locale.US, " · 约 %dK", Math.round(k / 100) * 100);
+            double k = adviceKelvin(r);
+            if (lightSource != 0) state += lightSource == 1 ? " · 日光" : " · 暖光灯";
+            else if (!Double.isNaN(k)) state += String.format(Locale.US, " · 约 %dK", Math.round(k / 100) * 100);
             else if (!Double.isNaN(r.redGreen)) state += String.format(Locale.US, " · R/G %.2f", r.redGreen);
             lines.add(state);
             if (r.gainRaised) lines.add("极暗：手机已提高 ISO，建议用参考表核对");
@@ -1890,8 +1934,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (v > SLIDE_LATITUDE) over = true;
             if (v < -SLIDE_LATITUDE) under = true;
         }
+        // A point too dark for the phone to measure reads brighter than it is: the range is at least this much.
+        boolean belowRange = false;
+        if (r.pointBelowRange != null) for (boolean b : r.pointBelowRange) belowRange |= b;
         StringBuilder sb = new StringBuilder();
-        if (rel.length >= 2) sb.append(String.format(Locale.US, "SBR %.1f 档", ExposureMath.brightnessRange(r.pointEv)));
+        if (rel.length >= 2) {
+            sb.append(String.format(Locale.US, "SBR %s%.1f 档", belowRange ? "≥" : "",
+                    ExposureMath.brightnessRange(r.pointEv)));
+        }
+        if (belowRange) sb.append(sb.length() > 0 ? " · " : "").append("有测光点太暗测不准");
         if (over) sb.append(sb.length() > 0 ? " · " : "").append("高光会死白");
         if (under) sb.append(sb.length() > 0 ? " · " : "").append("暗部会死黑");
         return sb.length() > 0 ? sb.toString() : null;
@@ -2176,11 +2227,14 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             s.meteredEv = scaleEv;
         }
         MeterEngine.Reading r = measuredReading != null ? measuredReading : lastReading;
-        if (r != null) {
-            s.kelvin = r.kelvin;
-            if (r.zoneEv != null) s.zones = r.zoneEv.clone();
+        s.kelvin = advice != null && !Double.isNaN(advice.kelvin) ? advice.kelvin : adviceKelvin(r);
+        double[] zones = advice != null && lastAnalysedZones != null ? lastAnalysedZones
+                : r != null ? r.zoneEv : null;
+        if (zones != null) {
+            // On the same footing as the EVs beside them (fine adjustment included).
+            s.zones = new double[zones.length];
+            for (int i = 0; i < zones.length; i++) s.zones[i] = zones[i] + fineSixths / 6.0;
         }
-        if (lastAnalysedZones != null && advice != null) s.zones = lastAnalysedZones.clone();
         s.aperture = aperture;
         s.shutter = shutter;
         s.note = note;
@@ -2223,86 +2277,6 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
         } catch (Throwable e) {
             return "";
         }
-    }
-
-    // ---- Light sensors: what the phone offers beyond the camera (diagnostics on the settings page)
-
-    private TextView sensorText;
-    private android.hardware.SensorEventListener sensorListener;
-    private final java.util.Map<android.hardware.Sensor, float[]> sensorValues = new java.util.LinkedHashMap<>();
-
-    /** Sensors that measure light: the ambient light sensor and any colour, spectral or flicker sensors. */
-    private List<android.hardware.Sensor> lightSensors() {
-        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
-        List<android.hardware.Sensor> out = new ArrayList<>();
-        if (sm == null) return out;
-        for (android.hardware.Sensor s : sm.getSensorList(android.hardware.Sensor.TYPE_ALL)) {
-            String key = (s.getName() + " " + s.getStringType() + " " + s.getVendor()).toLowerCase(Locale.US);
-            if (s.getType() == android.hardware.Sensor.TYPE_LIGHT || key.contains("light") || key.contains("color")
-                    || key.contains("colour") || key.contains("rgb") || key.contains("cct")
-                    || key.contains("spectr") || key.contains("flicker") || key.contains("als")
-                    || key.contains("lux")) {
-                out.add(s);
-            }
-        }
-        return out;
-    }
-
-    private void startSensorProbe() {
-        stopSensorProbe();
-        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
-        List<android.hardware.Sensor> list = lightSensors();
-        sensorValues.clear();
-        for (android.hardware.Sensor s : list) sensorValues.put(s, null);
-        if (sm == null || list.isEmpty()) {
-            if (sensorText != null) sensorText.setText("没有找到光线类传感器");
-            return;
-        }
-        sensorListener = new android.hardware.SensorEventListener() {
-            @Override
-            public void onSensorChanged(android.hardware.SensorEvent e) {
-                sensorValues.put(e.sensor, e.values.clone());
-                showSensorValues();
-            }
-
-            @Override
-            public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
-            }
-        };
-        for (android.hardware.Sensor s : list) {
-            try {
-                sm.registerListener(sensorListener, s, android.hardware.SensorManager.SENSOR_DELAY_UI);
-            } catch (RuntimeException ignored) {
-            }
-        }
-        showSensorValues();
-    }
-
-    private void stopSensorProbe() {
-        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
-        if (sm != null && sensorListener != null) sm.unregisterListener(sensorListener);
-        sensorListener = null;
-    }
-
-    private void showSensorValues() {
-        if (sensorText == null) return;
-        StringBuilder b = new StringBuilder();
-        for (java.util.Map.Entry<android.hardware.Sensor, float[]> e : sensorValues.entrySet()) {
-            android.hardware.Sensor s = e.getKey();
-            if (b.length() > 0) b.append("\n\n");
-            b.append(s.getName()).append("（").append(s.getStringType()).append("，").append(s.getVendor()).append("）");
-            float[] v = e.getValue();
-            if (v == null) {
-                b.append("\n  没有数据");
-            } else {
-                b.append("\n  ");
-                for (int i = 0; i < v.length && i < 16; i++) {
-                    if (i > 0) b.append(", ");
-                    b.append(String.format(Locale.US, "%.1f", v[i]));
-                }
-            }
-        }
-        sensorText.setText(b.toString());
     }
 
     private void showLogPage() {
@@ -2791,13 +2765,17 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             body.addView(meter, cardParams());
 
             LinearLayout scene = card("场景识别");
-            scene.addView(caption("按 Measure 时定格画面，在手机上识别天空、物体和场景，再按胶卷类型给出建议曝光。"
-                    + "右上角的「测光 / 推荐」可在两者之间切换。只在平均、中央重点和矩阵模式下工作。"));
+            scene.addView(caption("按 Measure 时定格画面，在手机上识别天空、水面、沙滩、灯、物体和人脸，"
+                    + "再按胶卷类型给出建议曝光。右上角的「测光 / 推荐」可在两者之间切换。"
+                    + "只在中央重点、全画面平均和矩阵模式下工作。"));
             scene.addView(switchRow("Measure 时识别场景", sceneOn, on -> {
                 sceneOn = on;
                 save();
                 if (engine != null) engine.setZoneDiagnostics(zoneDiag || on);
-                if (!on) clearAdvice();
+                if (!on) {
+                    cancelAnalysis();
+                    clearAdvice();
+                }
                 rebuild[0].run();
             }));
             if (sceneOn) {
@@ -2820,15 +2798,18 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
                 scene.addView(switchRow("按胶卷特性和光色加曝光", filmCompOn, on -> {
                     filmCompOn = on;
                     save();
+                    rebuild[0].run();
                 }));
                 scene.addView(caption("消费级负片和电影卷转 C-41 一般多给 ⅓–⅔ 档更好看（已按你设的 ISO 扣除）；"
                         + "灯光片在日光下、日光片在暖色灯光下，再多给最多 ⅔ 档。反转片不加。"));
-                scene.addView(caption("光源（手机估的色温随画面内容会差上千度，知道是什么光时直接选更准）"));
-                scene.addView(segmented(new String[]{"自动", "日光", "暖光灯"}, lightSource, i -> {
-                    lightSource = i;
-                    save();
-                    rebuild[0].run();
-                }));
+                if (filmCompOn) {
+                    scene.addView(caption("光源（自动时用手机背面的颜色传感器；知道是什么光也可以直接选）"));
+                    scene.addView(segmented(new String[]{"自动", "日光", "暖光灯"}, lightSource, i -> {
+                        lightSource = i;
+                        save();
+                        rebuild[0].run();
+                    }));
+                }
                 scene.addView(divider());
                 scene.addView(caption("优先保住"));
                 scene.addView(segmented(new String[]{"自动", "高光", "暗部"}, sceneIntent, i -> {
@@ -2853,21 +2834,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             dt.setIncludeFontPadding(true);
             diag.addView(dt);
             body.addView(diag, cardParams());
-
-            LinearLayout sensors = card("光线传感器（实时）");
-            sensors.addView(caption("手机上能读到的光线、颜色类传感器和它们的实时数值。"
-                    + "有颜色或光谱传感器的话，可以用来判断光源。"));
-            sensorText = text("", 12, MUTED);
-            sensorText.setIncludeFontPadding(true);
-            sensors.addView(sensorText);
-            body.addView(sensors, cardParams());
-            startSensorProbe();
         };
         rebuild[0].run();
-        d.setOnDismissListener(x -> {
-            stopSensorProbe();
-            refreshAll();
-        });
+        d.setOnDismissListener(x -> refreshAll());
     }
 
     private void switchCamera() {
@@ -2898,14 +2867,15 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             if (!Double.isNaN(r.redGreen)) {
                 sb.append(String.format(Locale.US, "\n光色 R/G %.2f B/G %.2f · 亮度修正 %+.2f 档 · %s%s", r.redGreen,
                         r.blueGreen, r.colourStops, r.lumaSource, lumaMode ? "" : "（已关闭）"));
-                if (!Double.isNaN(r.kelvin)) sb.append(String.format(Locale.US, " · 色温约 %.0fK", r.kelvin));
-                if (!Double.isNaN(r.sceneKelvin)) sb.append(String.format(Locale.US, "（画面平均 %.0fK）", r.sceneKelvin));
+                sb.append("\n色温");
                 if (lightSensors != null && lightSensors.source() != null) {
-                    sb.append(String.format(Locale.US, "\n颜色传感器（%s）%.0fK · 相机白平衡 %.0fK", lightSensors.source(),
-                            lightSensors.kelvin(), r.kelvin));
+                    sb.append(String.format(Locale.US, " · 颜色传感器（%s）%.0fK", lightSensors.source(),
+                            lightSensors.kelvin()));
                 }
+                if (!Double.isNaN(r.kelvin)) sb.append(String.format(Locale.US, " · 相机 %.0fK", r.kelvin));
+                if (!Double.isNaN(r.sceneKelvin)) sb.append(String.format(Locale.US, " · 画面平均 %.0fK", r.sceneKelvin));
                 if (lightSensors != null && !Double.isNaN(lightSensors.flickerHz())) {
-                    sb.append(String.format(Locale.US, " · 频闪 %.0fHz", lightSensors.flickerHz()));
+                    sb.append(String.format(Locale.US, "\n频闪 %.0fHz", lightSensors.flickerHz()));
                 }
             } else {
                 sb.append("\n光色：没有拿到红蓝通道数据");

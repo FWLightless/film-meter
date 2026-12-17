@@ -108,7 +108,7 @@ public class FilmAndScaleTest {
         // A 50 mm lens shows roughly half of that.
         double[] g = ExposureMath.frameFraction(24, 36, 50, 24);
         assertEquals(f[0] * 24 / 50, g[0], 1e-9);
-        assertEquals(36, CameraProfile.frameSize("135")[0], 1e-9);
+        assertEquals(36, FilmFormat.byId("135").longSide, 1e-9);
         assertEquals("135_ff", FilmFormat.byId("135").id);
         assertEquals(79.2, FilmFormat.byId("6×6").diagonal(), 0.05);
         assertEquals(65, FilmFormat.byId("135_xpan").longSide, 1e-9);

@@ -40,7 +40,6 @@ public class ExposureMathTest {
     public void compensationGivesMoreExposure() {
         double base = ExposureMath.shutterFor(8, 100, 2.8, 0);
         assertEquals(base * 2, ExposureMath.shutterFor(8, 100, 2.8, 1), 1e-9);
-        assertEquals(2.8, ExposureMath.apertureFor(8, 100, base, 0), 1e-9);
     }
 
     @Test
@@ -92,16 +91,6 @@ public class ExposureMathTest {
         assertEquals("1/8000", ExposureMath.SHUTTER_NAMES[0]);
         assertEquals("1\"", ExposureMath.SHUTTER_NAMES[ExposureMath.SHUTTER_ONE_SECOND]);
         assertEquals(1.0 / 8192, ExposureMath.shutterSeconds(0), 1e-9);
-    }
-
-    @Test
-    public void fullStopHint() {
-        // 1/13 is one third slower than 1/15 at the same aperture, so open the aperture by one third.
-        int[] hint = ExposureMath.fullStopHint(ExposureMath.shutterSeconds(ExposureMath.nearestShutterIndex(1.0 / 13)));
-        assertNotNull(hint);
-        assertEquals("1/15", ExposureMath.SHUTTER_NAMES[hint[0]]);
-        assertEquals(1, hint[1]);
-        assertTrue(ExposureMath.isFullStopShutter(hint[0]));
     }
 
     @Test

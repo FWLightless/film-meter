@@ -42,12 +42,6 @@ public final class ExposureMath {
         return aperture * aperture / Math.pow(2.0, ev);
     }
 
-    /** Aperture for the film camera at a fixed shutter time. Positive [compStops] gives more exposure. */
-    public static double apertureFor(double ev100, double iso, double seconds, double compStops) {
-        double ev = ev100 + log2(iso / 100.0) - compStops;
-        return Math.sqrt(seconds * Math.pow(2.0, ev));
-    }
-
     /** New mid-grey reference so that the current reading becomes [trueEv100]. */
     public static double recalibratedReference(double oldReference, double currentEv100, double trueEv100) {
         return oldReference * Math.pow(2.0, currentEv100 - trueEv100);
@@ -178,18 +172,6 @@ public final class ExposureMath {
             3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400,
             500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400
     };
-
-    /**
-     * For mechanical cameras with full-stop speeds: the nearest full-stop speed and how many thirds the aperture
-     * must open (+) or close (-) to make up the difference. Returns {shutterIndex, thirds}, or null if out of range.
-     */
-    public static int[] fullStopHint(double seconds) {
-        double thirds = log2(seconds) * 3.0 + SHUTTER_ONE_SECOND;
-        int nearestFull = (int) (Math.round((thirds - SHUTTER_ONE_SECOND) / 3.0) * 3 + SHUTTER_ONE_SECOND);
-        if (nearestFull < 0 || nearestFull >= SHUTTER_NAMES.length) return null;
-        int residual = (int) Math.round(thirds - nearestFull);
-        return new int[]{nearestFull, residual};
-    }
 
     /** Parses "1/250", "0.5", "2", "2s" or 2" into seconds; returns NaN when it cannot. */
     public static double parseShutter(String text) {

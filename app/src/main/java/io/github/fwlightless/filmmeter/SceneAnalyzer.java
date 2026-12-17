@@ -50,15 +50,11 @@ final class SceneAnalyzer implements AutoCloseable {
     static final class Result {
         final List<ExposureAdvisor.Subject> subjects = new ArrayList<>();
         final List<String> tags = new ArrayList<>();
-        /** Top classifier labels, for the record. */
-        final List<String> labels = new ArrayList<>();
         final List<String> errors = new ArrayList<>();
-        long millis;
     }
 
     /** Runs the enabled models on [frame] (the film frame only). Call off the main thread. */
     Result analyze(Bitmap frame, boolean doObjects, boolean doFaces, boolean doClassify) {
-        long t0 = System.nanoTime();
         Result r = new Result();
         MPImage image = new BitmapImageBuilder(frame).build();
         float w = frame.getWidth();
@@ -86,6 +82,7 @@ final class SceneAnalyzer implements AutoCloseable {
                             int tx = Math.min(x, Math.round(w) - side);
                             Bitmap tile = Bitmap.createBitmap(frame, tx, ty, side, side);
                             addFaces(found, faces.detect(new BitmapImageBuilder(tile).build()), tx, ty, w, h);
+                            tile.recycle();
                             if (tx + side >= w) break;
                         }
                         if (ty + side >= h) break;
@@ -137,7 +134,6 @@ final class SceneAnalyzer implements AutoCloseable {
                 if (!cr.classificationResult().classifications().isEmpty()) {
                     for (Category c : cr.classificationResult().classifications().get(0).categories()) {
                         String name = c.categoryName().toLowerCase(Locale.ROOT);
-                        r.labels.add(String.format(Locale.US, "%s %.2f", name, c.score()));
                         String tag = sceneTag(name);
                         if (tag != null && !r.tags.contains(tag)) r.tags.add(tag);
                     }
@@ -148,7 +144,6 @@ final class SceneAnalyzer implements AutoCloseable {
                 Log.w(TAG, "image classifier", e);
             }
         }
-        r.millis = (System.nanoTime() - t0) / 1_000_000;
         return r;
     }
 

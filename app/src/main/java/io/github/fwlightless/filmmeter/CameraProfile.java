@@ -36,12 +36,6 @@ public final class CameraProfile {
         return FilmFormat.byId(format).diagonal();
     }
 
-    /** Film frame long and short side in millimetres (the 35 mm frame for "no frame lines"). */
-    public static double[] frameSize(String format) {
-        FilmFormat f = FilmFormat.byId(format);
-        return f.isNone() ? new double[]{36, 24} : new double[]{f.longSide, f.shortSide};
-    }
-
     /** 35 mm equivalent focal length of the lens on this format. */
     public double equivalentFocal() {
         return focal * FULL_FRAME_DIAGONAL / diagonal(format);
