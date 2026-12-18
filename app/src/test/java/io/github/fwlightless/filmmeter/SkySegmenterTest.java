@@ -25,4 +25,28 @@ public class SkySegmenterTest {
         assertTrue(r.mask[0]);
         assertFalse(r.mask[47 * 48]);
     }
+
+    @Test
+    public void fineCellsGetTheirOwnSkyShare() {
+        int size = 96;
+        float[][] prob = new float[SkySegmenter.GROUPS][size * size];
+        // Sky over the top half of the frame.
+        for (int y = 0; y < size / 2; y++) for (int x = 0; x < size; x++) prob[SkySegmenter.SKY][y * size + x] = 0.9f;
+        SkySegmenter.Map m = new SkySegmenter.Map(null, null, null, prob, size);
+        int cols = 15;
+        int rows = 20;
+        float[] fx = new float[cols * rows];
+        float[] fy = new float[cols * rows];
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                fx[r * cols + c] = (c + 0.5f) / cols;
+                fy[r * cols + c] = (r + 0.5f) / rows;
+            }
+        }
+        double[] f = m.cellFractions(SkySegmenter.SKY, fx, fy);
+        org.junit.Assert.assertEquals(1, f[0], 1e-9);
+        org.junit.Assert.assertEquals(1, f[9 * cols + 3], 1e-9);
+        org.junit.Assert.assertEquals(0, f[10 * cols + 3], 1e-9);
+        org.junit.Assert.assertEquals(0, f[12 * cols + 3], 1e-9);
+    }
 }

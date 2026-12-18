@@ -175,6 +175,53 @@ public class SceneTest {
     }
 
     @Test
+    public void skylineGroundComesFromCellsThatAreGround() {
+        // An overcast skyline: the middle row is mostly buildings with sky above them and reads like the sky.
+        double[] z = {12.6, 12.8, 12.8, 12.9, 13.0,
+                13.5, 13.6, 13.8, 14.3, 14.5,
+                13.1, 12.9, 13.4, 13.8, 13.1,
+                10.6, 10.1, 10.6, 10.7, 10.4,
+                10.3, 10.1, 9.2, 9.7, 10.1};
+        double[] skyFrac = new double[25];
+        for (int i = 0; i < 10; i++) skyFrac[i] = 1;
+        for (int i = 10; i < 15; i++) skyFrac[i] = 0.4;
+        // 15 x 20 fine cells: sky down to row 9, a mixed band, then buildings.
+        int cols = 15;
+        int rows = 20;
+        double[] fine = new double[cols * rows];
+        double[] fineSky = new double[cols * rows];
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                int i = r * cols + c;
+                if (r < 10) {
+                    fine[i] = 13.4;
+                    fineSky[i] = 1;
+                } else if (r < 12) {
+                    fine[i] = 12.5;
+                    fineSky[i] = 0.5;
+                } else {
+                    fine[i] = 10.3;
+                    fineSky[i] = 0;
+                }
+            }
+        }
+        ExposureAdvisor.Advice coarse = ExposureAdvisor.advise(z, skyFrac, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, null);
+        ExposureAdvisor.Advice fineA = ExposureAdvisor.advise(z, skyFrac, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, null,
+                fine, fineSky);
+        assertTrue("zones mix sky into the ground: " + coarse.ev, coarse.ev > 11);
+        assertEquals(10.3, fineA.ev, 0.05);
+        assertEquals("强逆光", fineA.scene);
+        // Too few plain cells: stays with the zones.
+        double[] few = new double[fine.length];
+        java.util.Arrays.fill(few, 0.5);
+        assertEquals(coarse.ev, ExposureAdvisor.advise(z, skyFrac, new ArrayList<>(), Collections.emptyList(),
+                ExposureAdvisor.FilmKind.NEGATIVE, ExposureAdvisor.Intent.AUTO, 0, false, Double.NaN, null,
+                fine, few).ev, 1e-9);
+    }
+
+    @Test
     public void brightWaterGetsAThird() {
         double[] z = new double[25];
         java.util.Arrays.fill(z, 13);

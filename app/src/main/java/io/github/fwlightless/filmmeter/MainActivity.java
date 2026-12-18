@@ -1589,7 +1589,9 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             }
             if (skyError != null) found.errors.add(skyError);
             double[] lights = null;
+            double[] fineSky = null;
             if (sceneMap != null) {
+                if (sky) fineSky = sceneMap.cellFractions(SkySegmenter.SKY, fineX, fineY);
                 // Beaches and water from how much of the frame they cover, not from a label for the whole picture.
                 found.tags.remove("beach");
                 if (classify) {
@@ -1603,7 +1605,8 @@ public class MainActivity extends Activity implements MeterEngine.Listener, Text
             ExposureAdvisor.Advice a;
             try {
                 a = ExposureAdvisor.advise(zones, skyResult != null ? skyResult.zoneFraction : null,
-                        found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin, lights);
+                        found.subjects, found.tags, kind, intent, filmOver, tungstenFilm, kelvin, lights,
+                        fineEv, fineSky);
             } catch (RuntimeException e) {
                 // Never leave Measure waiting on a result that will not come: fall back to the plain reading.
                 android.util.Log.w("Lightless", "advice", e);

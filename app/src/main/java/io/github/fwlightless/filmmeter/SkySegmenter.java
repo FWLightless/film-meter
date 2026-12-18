@@ -38,11 +38,59 @@ final class SkySegmenter implements AutoCloseable {
         final double[][] zones;
         /** Share of the whole frame that is each group. */
         final double[] share;
+        /** The model's own output: [group][cell] probabilities over a size x size grid. */
+        final float[][] prob;
+        final int size;
 
-        Map(SkyDetector.Result sky, double[][] zones, double[] share) {
+        Map(SkyDetector.Result sky, double[][] zones, double[] share, float[][] prob, int size) {
             this.sky = sky;
             this.zones = zones;
             this.share = share;
+            this.prob = prob;
+            this.size = size;
+        }
+
+        /**
+         * Share of each fine metering cell (centres [fx], [fy], 0..1 of the frame, on a regular grid) that is
+         * [group]. The 5x5 zones are too coarse at a skyline: a zone that is mostly buildings with a strip of
+         * sky reads almost as bright as the sky.
+         */
+        double[] cellFractions(int group, float[] fx, float[] fy) {
+            if (fx == null || fy == null || fx.length != fy.length || fx.length == 0) return null;
+            int cols = distinct(fx);
+            int rows = distinct(fy);
+            if (cols < 2 || rows < 2) return null;
+            double hw = 0.5 / cols;
+            double hh = 0.5 / rows;
+            double[] out = new double[fx.length];
+            float[] p = prob[group];
+            for (int i = 0; i < fx.length; i++) {
+                // A hair inside the cell's edges, so float rounding never pulls in the neighbour's row.
+                int x0 = clamp((int) Math.floor((fx[i] - hw) * size + 1e-3));
+                int x1 = clamp((int) Math.ceil((fx[i] + hw) * size - 1e-3) - 1);
+                int y0 = clamp((int) Math.floor((fy[i] - hh) * size + 1e-3));
+                int y1 = clamp((int) Math.ceil((fy[i] + hh) * size - 1e-3) - 1);
+                int n = 0;
+                int in = 0;
+                for (int y = y0; y <= y1; y++) {
+                    for (int x = x0; x <= x1; x++) {
+                        n++;
+                        if (p[y * size + x] > 0.5f) in++;
+                    }
+                }
+                out[i] = n > 0 ? (double) in / n : 0;
+            }
+            return out;
+        }
+
+        private int clamp(int v) {
+            return Math.max(0, Math.min(size - 1, v));
+        }
+
+        private static int distinct(float[] v) {
+            java.util.Set<Integer> seen = new java.util.HashSet<>();
+            for (float f : v) seen.add(Math.round(f * 1000));
+            return seen.size();
         }
     }
     private static final float[] MEAN = {0.485f, 0.456f, 0.406f};
@@ -102,7 +150,7 @@ final class SkySegmenter implements AutoCloseable {
             share[g] = r.share;
             if (g == SKY) sky = r;
         }
-        return new Map(sky, zones, share);
+        return new Map(sky, zones, share, p, OUT);
     }
 
     static SkyDetector.Result toResult(float[] p, int w, int h) {

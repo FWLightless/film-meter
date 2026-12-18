@@ -179,9 +179,50 @@ final class ExposureAdvisor {
     }
 
     /** @param lightFrac share of each zone that is a light source (from scene segmentation), or null */
-    static Advice advise(double[] rawZoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
+    static Advice advise(double[] zoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
                          FilmKind kind, Intent intent, double filmOver, boolean tungstenFilm, double kelvin,
                          double[] lightFrac) {
+        return advise(zoneEv, skyFrac, subjects, tags, kind, intent, filmOver, tungstenFilm, kelvin, lightFrac,
+                null, null);
+    }
+
+    /** Fewest fine cells of plain ground (or plain sky) worth measuring it from rather than the zones. */
+    private static final int MIN_FINE_CELLS = 8;
+
+    /**
+     * EV of the fine cells that are plainly ground (sky share at most 5%) and of those plainly sky (at least
+     * 90%): {ground, sky}, either NaN when too few cells are plain enough. The ground is averaged in light
+     * (as a zone reading is), the sky in stops.
+     */
+    static double[] fineGroundAndSky(double[] fineEv, double[] fineSky) {
+        double[] out = {Double.NaN, Double.NaN};
+        if (fineEv == null || fineSky == null || fineSky.length != fineEv.length) return out;
+        double ground = 0;
+        int nGround = 0;
+        double sky = 0;
+        int nSky = 0;
+        for (int i = 0; i < fineEv.length; i++) {
+            if (Double.isNaN(fineEv[i])) continue;
+            if (fineSky[i] <= 0.05) {
+                ground += Math.pow(2, fineEv[i]);
+                nGround++;
+            } else if (fineSky[i] >= 0.9) {
+                sky += fineEv[i];
+                nSky++;
+            }
+        }
+        if (nGround >= MIN_FINE_CELLS) out[0] = ExposureMath.log2(ground / nGround);
+        if (nSky >= MIN_FINE_CELLS) out[1] = sky / nSky;
+        return out;
+    }
+
+    /**
+     * @param fineEv  EV of the fine metering cells, or null
+     * @param fineSky share of each fine cell that is sky (from scene segmentation), or null
+     */
+    static Advice advise(double[] rawZoneEv, double[] skyFrac, List<Subject> subjects, List<String> tags,
+                         FilmKind kind, Intent intent, double filmOver, boolean tungstenFilm, double kelvin,
+                         double[] lightFrac, double[] fineEv, double[] fineSky) {
         Advice a = new Advice();
         a.matrixEv = matrixEv(rawZoneEv, null);
         if (Double.isNaN(a.matrixEv)) {
@@ -200,6 +241,13 @@ final class ExposureAdvisor {
         double landEv = hasSky ? matrixEv(zoneEv, skyFrac) : m0;
         if (Double.isNaN(landEv)) landEv = m0;
         double skyEv = hasSky ? weightedLogMean(zoneEv, skyFrac) : Double.NaN;
+        if (hasSky) {
+            // Where the segmentation is fine enough, take the ground and the sky from cells that are plainly
+            // one or the other: a zone at the skyline mixes both and reads nearly as bright as the sky.
+            double[] gs = fineGroundAndSky(fineEv, fineSky);
+            if (!Double.isNaN(gs[0])) landEv = gs[0];
+            if (!Double.isNaN(gs[1])) skyEv = gs[1];
+        }
 
         List<Double> all = new ArrayList<>();
         List<Double> land = new ArrayList<>();
